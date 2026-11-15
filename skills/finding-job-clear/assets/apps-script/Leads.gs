@@ -11,6 +11,22 @@ const LEADS_KEEP = 400;                // how many scored job_ids the property r
 const LEADS_STRONG = 75;               // 'מתאים מאוד' with this score or more → a Google Task
 const LEADS_SENIOR = /senior|staff|principal|\blead\b|director|head of|\bvp\b|\bsr\b|phd|expert|מנוסה|בכיר/i;
 const LEADS_FITS = ['מתאים מאוד', 'מתאים', 'לא מתאים'];
+const LEADS_RESCORE_MAX = 15;          // leads re-checked per run by the one-time rescore
+// Tech the title asks for that {{FIRST_NAME_EN}} does not have (same idea as the title filter in Code.gs for the 'משרות' tab)
+const LEADS_TECH = /linux|unix|kernel|devops|\bsre\b|sysadmin|system administrator|network engineer|c\+\+|embedded|firmware|fpga|verilog|vhdl|asic|kubernetes|\bk8s\b|hardware|pcb|avionics|חומרה|משובץ/gi;
+
+/**
+ * Code-side guard (the prompt rule alone is not reliable): true when the title (or role_desc) asks for a tech from LEADS_TECH
+ * that does NOT appear in the CV text. A tech that is in the CV is not punished. No CV text = nothing to compare to = every such tech counts as missing.
+ */
+function leadTechMisfit_(title, roleDesc) {
+  const text = String(title || '') + ' ' + String(roleDesc || '');
+  const hits = text.match(LEADS_TECH);
+  if (!hits) return false;
+  const cv = cvText_().toLowerCase();
+  const words = new Set(cv.match(/[a-z0-9+#]+/g) || []);
+  return hits.some((h) => { const t = h.toLowerCase(); return !(words.has(t) || (/[\s]/.test(t) && cv.indexOf(t) >= 0)); });
+}
 
 function leadsScored_() {
   try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('leads_scored') || '[]'); } catch (e) { return []; }
@@ -73,7 +89,7 @@ function saveLeadScores_(todo, arr) {
     const score = Math.max(0, Math.min(100, Math.round(Number(r.score) || 0)));
     const why = STRIP_PHONES(String(r.why || '')).replace(/\s+/g, ' ').trim().slice(0, 400);
     ids.push(String(j.job_id)); out.scored++;
-    if (r.fit === 'לא מתאים') return;
+    if (r.fit === 'לא מתאים' || leadTechMisfit_(j.title)) return;
     appendRow_(API_TABS.job_leads.name, { id: 'li-' + j.job_id, company: j.company, role: j.title, seen: t, fit: r.fit, why: score + ' · ' + why, origin: '',
       location: j.location, status: 'חדש', about: STRIP_PHONES(String(r.about || '')).slice(0, 300), role_desc: '', link: j.link, mail_link: j.mail_link, source: 'LinkedIn + Gemini' });
     out.added++;
@@ -89,17 +105,18 @@ function saveLeadScores_(todo, arr) {
 
 /** Strong leads ('מתאים מאוד') seen since `sinceDay` (yyyy-MM-dd), best score first — for the digest mail. */
 /**
- * Once, after the CV-based rules were added: re-check the recommendations already in the tab (status "חדש"),
- * 8 per run until done. A job that no longer fits is marked "לא רלוונטי" (kept, not deleted) and leaves every list.
+ * Once per version (v4: after the Linux/tech guard and the AI-Solutions-Engineer-first priority): re-check every recommendation
+ * in the tab with the current CV and profile, whatever its status except applied ("הוגש") and already dropped ("לא רלוונטי"),
+ * LEADS_RESCORE_MAX per run until done. A job that no longer fits is marked "לא רלוונטי" (kept, not deleted) and leaves every list.
  */
 function rescoreLeads_() {
   const props = PropertiesService.getScriptProperties();
-  if (props.getProperty('leads_rescored_v3') === 'done') return { rescored: 0 };
+  if (props.getProperty('leads_rescored_v4') === 'done') return { rescored: 0 };
   const L = API_TABS.job_leads.name;
-  const checked = new Set(String(props.getProperty('leads_rescored_ids_v3') || '').split(',').filter(Boolean));
-  const todo = readTab_(L).filter((r) => String(r.status || 'חדש') === 'חדש' && !checked.has(String(r.id))).slice(0, LEADS_MAX);
-  if (!todo.length) { props.setProperty('leads_rescored_v3', 'done'); return { rescored: 0 }; }
-  const res = askGemini_(leadsPrompt_(todo.map((r) => ({ job_id: String(r.id), title: r.role, company: r.company, location: r.location }))), { json: true, maxTokens: 2400 });
+  const checked = new Set(String(props.getProperty('leads_rescored_ids_v4') || '').split(',').filter(Boolean));
+  const todo = readTab_(L).filter((r) => r.id && !/הוגש|לא רלוונטי/.test(String(r.status || '')) && !checked.has(String(r.id))).slice(0, LEADS_RESCORE_MAX);
+  if (!todo.length) { props.setProperty('leads_rescored_v4', 'done'); return { rescored: 0 }; }
+  const res = askGemini_(leadsPrompt_(todo.map((r) => ({ job_id: String(r.id), title: r.role, company: r.company, location: r.location }))), { json: true, maxTokens: 4000 });
   if (!res) return { rescored: 0, skipped: 'no_ai' };
   const arr = Array.isArray(res) ? res : (res.jobs || res.results || []);
   let dropped = 0;
@@ -107,12 +124,41 @@ function rescoreLeads_() {
     const x = arr.find((y) => y && String(y.job_id) === String(r.id));
     if (!x || LEADS_FITS.indexOf(x.fit) < 0) return;   // try again next run
     checked.add(String(r.id));
-    if (x.fit === 'לא מתאים') { updateRow_(L, r.id, { status: 'לא רלוונטי', why: 'לא מתאים לקורות החיים · ' + String(x.why || '').slice(0, 300) }); dropped++; }
+    if (x.fit === 'לא מתאים' || leadTechMisfit_(r.role, r.role_desc)) { updateRow_(L, r.id, { status: 'לא רלוונטי', why: 'לא מתאים לקורות החיים · ' + String(x.why || '').slice(0, 300) }); dropped++; }
     else updateRow_(L, r.id, { fit: x.fit, why: Math.max(0, Math.min(100, Math.round(Number(x.score) || 0))) + ' · ' + String(x.why || '').slice(0, 400) });
   });
-  props.setProperty('leads_rescored_ids_v3', [...checked].slice(-400).join(','));
+  props.setProperty('leads_rescored_ids_v4', [...checked].slice(-400).join(','));
   console.log('leads rescored', JSON.stringify({ checked: todo.length, dropped }));
   return { rescored: todo.length, dropped };
+}
+
+/**
+ * Closed jobs: a LinkedIn lead that is still open in the tab (not applied, not dropped) is fetched once a day, at most LEADS_CLOSED_MAX per run.
+ * 404/410 or "no longer accepting applications" → status 'לא רלוונטי' with the reason. Any error leaves the lead as is.
+ */
+const LEADS_CLOSED_MAX = 10;
+const LEADS_CLOSED_RE = /No longer accepting applications|This job is no longer available|המשרה אינה זמינה עוד/i;
+function closedLeads_() {
+  const props = PropertiesService.getScriptProperties();
+  const L = API_TABS.job_leads.name, t = today_();
+  const todo = readTab_(L).filter((r) => r.id && !/הוגש|לא רלוונטי/.test(String(r.status || '')) && /^https:\/\/www\.linkedin\.com\/jobs\/view\/\d+\/?$/.test(String(r.link || '')) &&
+    props.getProperty('lead_closed_chk_' + r.id) !== t).slice(0, LEADS_CLOSED_MAX);
+  let closed = 0;
+  todo.forEach((r) => {
+    try {
+      props.setProperty('lead_closed_chk_' + r.id, t);
+      const res = UrlFetchApp.fetch(String(r.link), { muteHttpExceptions: true, followRedirects: false });
+      const code = res.getResponseCode();   // a 3xx (e.g. to a login or other page) is "unknown": the lead stays
+      let gone = code === 404 || code === 410;
+      if (!gone && code === 200) gone = LEADS_CLOSED_RE.test(String(res.getContentText() || ''));
+      if (!gone) return;
+      const d = t.split('-');
+      updateRow_(L, r.id, { status: 'לא רלוונטי', why: 'המשרה נסגרה (נבדק ' + d[2] + '.' + d[1] + ')' });
+      closed++;
+    } catch (e) { /* leave it as is */ }
+  });
+  console.log('leads closed check', JSON.stringify({ checked: todo.length, closed }));
+  return { checked: todo.length, closed };
 }
 
 function leadsForDigest_(sinceDay) {

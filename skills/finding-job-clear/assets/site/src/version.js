@@ -1,7 +1,7 @@
 // The code version. The same string is in apps-script/Shared.gs (CODE_VERSION) and is checked by
 // scripts/check-version.mjs, so a change on one side without the other fails the tests.
 // When the site reads data whose Apps Script version differs, Nika says which side is behind (once per pair).
-export const CODE_VERSION = '2026.11.15';
+export const CODE_VERSION = '2026.11.15.6';
 
 // The public template's latest version (a plain text file in the template repo). Empty = no upstream check:
 // this site is the source the template is built from. scripts/build-skill.mjs fills it in for the template.

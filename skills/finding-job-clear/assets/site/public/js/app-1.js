@@ -2,11 +2,34 @@
    GET /api/private/data (the Worker proxies the Apps Script API), and writes go to /api/private/action. */
 // links built from Sheet / Gmail data: only https and mailto, never javascript: or data:
 window.safeHref = (u, fallback = '#') => (/^(https:|mailto:)/i.test(String(u || '').trim()) ? String(u).trim() : fallback);
+// calm "back soon" banner (role=status), shown by any 503 maintenance answer; the next successful call hides it again
+window.maintenanceOn = false;
+const maintPaths = new Set();
+function showMaint(msg) {
+  window.maintenanceOn = true;
+  const mk = () => {
+    let b = document.getElementById('maint');
+    if (!b) {
+      b = document.createElement('div'); b.id = 'maint'; b.className = 'jt-maint'; b.setAttribute('role', 'status'); b.dir = 'rtl';
+      const t = document.createElement('span'); t.className = 'jt-maint-text';
+      const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'jt-secondary jt-maint-retry'; btn.textContent = 'לנסות שוב';
+      btn.addEventListener('click', () => { btn.disabled = true; (window.dash ? window.dash.refresh() : Promise.resolve()).finally(() => { btn.disabled = false; }); });
+      b.append(t, btn); document.body.prepend(b);
+    }
+    b.querySelector('.jt-maint-text').textContent = msg || 'האתר בשיפוצים קצרים, נחזור בקרוב';
+    b.hidden = false;
+  };
+  if (document.body) mk(); else document.addEventListener('DOMContentLoaded', mk);
+}
+function hideMaint() { if (!window.maintenanceOn) return; window.maintenanceOn = false; const b = document.getElementById('maint'); if (b) b.hidden = true; }
 window.SITE = (() => {
   async function api(path, opts) {
     const r = await fetch(path, { credentials: 'same-origin', ...opts });
     if (r.status === 401) { location.href = '/app'; throw new Error('unauthorized'); }
     const j = await r.json().catch(() => ({}));
+    // the Worker answers 503 {error:'maintenance'} during a short server problem: a calm note with a retry button, not an error
+    if (r.status === 503 || j.error === 'maintenance') { maintPaths.add(path.split('?')[0]); showMaint(j.message_he); throw Object.assign(new Error('maintenance'), { code: 'maintenance' }); }
+    if (maintPaths.delete(path.split('?')[0]) && !maintPaths.size) hideMaint();
     if (!r.ok || j.ok === false) throw Object.assign(new Error(j.error || 'failed'), { code: j.error });
     return j;
   }
@@ -40,12 +63,13 @@ window.dash = (() => {
   }
   // Sheets hands booleans back as TRUE/FALSE text in some rows
   const bool = (v) => (v === 'TRUE' || v === 'true') ? true : (v === 'FALSE' || v === 'false') ? false : v;
-  const fix = (rows) => (Array.isArray(rows) ? rows : []).map((r) => Object.fromEntries(Object.entries(r || {}).map(([k, v]) => [k, bool(v)])));
-  const SETS = ['applications', 'events', 'prep', 'job_leads', 'mails', 'jobs', 'goals', 'gmail_unread', 'gmail_sent'];
+  // one list for every number on the page: the company that is not part of the job search is left out everywhere, the same way
+  const NOT_MINE = /{{BLOCKED_COMPANIES_REGEX}}/i;   // companies never shown (same as BLOCKED in Code.gs)
+  const fix = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => !NOT_MINE.test(JSON.stringify(r || {}))).map((r) => Object.fromEntries(Object.entries(r || {}).map(([k, v]) => [k, bool(v)])));
+  const SETS = ['applications', 'events', 'prep', 'job_leads', 'mails', 'jobs', 'gmail_unread', 'gmail_sent'];
   function apply(d) {
     raw = d;
     ['applications', 'events', 'prep', 'job_leads', 'mails', 'jobs'].forEach((id) => { state[id] = { status: 'ok', data: fix(d[id]), refreshing: false }; });
-    state.goals = { status: 'ok', data: [{ id: 'goal', weekly_goal: 5 }] };
     const live = d.live || {};
     const liveStatus = live.error ? 'error' : 'ok';
     state.gmail_unread = { status: liveStatus, refreshing: false, data: (live.unread || []).map((t) => ({ msg_id: '', thread_id: t, date: '', unread: true, sent: false, to: [] })) };

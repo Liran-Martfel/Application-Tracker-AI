@@ -30,6 +30,12 @@
     'רב-גוני', 'רב גוני', 'שחקן נשמה', 'ראש גדול', 'מינוף', 'למנף', 'ממנף', 'מינפתי', 'הוליסטי', 'הוליסטית', 'בעידן של היום', 'בעולם של היום',
     'בעולם המשתנה', 'חוד החנית', 'פרדיגמה', 'מצוינות', 'יכולת עבודה בצוות', 'יכולת עבודה תחת לחץ', 'ידע נרחב', 'ניסיון עשיר',
     'עתיר', 'מסע', 'מקצוען אמיתי', 'איש של אנשים',
+    // the guide: no clichés and self-praise; no character traits in the summary
+    'בעל תשוקה', 'בעלת תשוקה', 'תשוקה עמוקה', 'יכולת למידה עצמאית גבוהה', 'יכולת למידה עצמאית', 'יכולת למידה עצמית', 'למידה עצמאית', 'בעל יכולת למידה', 'בעלת יכולת למידה',
+    'יצירתיות', 'יצירתי', 'יצירתית',
+    'פרפקציוניסט', 'פרפקציוניסטית', 'יחסי אנוש מעולים', 'יחסי אנוש מעולה', 'עובד קשה', 'עובדת קשה',
+    'עבודה צוותית מעולה', 'לומד מהר', 'לומדת מהר', 'יכולת למידה מהירה', 'אחראי ומסור', 'אחראית ומסורה', 'שירותיות', 'אנרגטי', 'אנרגטית',
+    'רוח צוות', 'חרוץ', 'חרוצה', 'יצירתי ואחראי', 'מוטיבציה גבוהה ללמוד',
   ];
   const ADJ_EN = new Set(['creative', 'innovative', 'reliable', 'scalable', 'efficient', 'effective', 'dynamic', 'robust', 'motivated', 'dedicated',
     'passionate', 'proactive', 'responsible', 'organized', 'curious', 'driven', 'versatile', 'collaborative', 'analytical', 'strategic',
@@ -105,6 +111,65 @@
     return out;
   }
 
-  const api = { lintLine, lintSection, BANNED_EN, BANNED_HE };
+  // ---- the whole document: nothing twice ----
+  const STOP = new Set(('the and for with from into that this then than have has had was were are been being which while when where also more most such their there over under about after before using used use per via its his her our your they them other onto across each both only very just well ' +
+    'של את על עם גם כל אשר הוא היא הם הן זה זו אלה כדי בין לפי מול תוך אחרי לפני יותר מאוד רק עוד שלא אבל כמו או כי אל מן').split(' '));
+  const toks = (s) => String(s || '').toLowerCase().match(/[\p{L}\p{N}+#]+/gu) || [];
+  const content = (s) => [...new Set(toks(s).filter((t) => t.length > 1 && !STOP.has(t)))];
+  const grams = (s) => { const t = toks(s), out = new Set(); for (let i = 0; i + 4 <= t.length; i++) { const g = t.slice(i, i + 4); if (g.filter((x) => STOP.has(x)).length < 3) out.add(g.join(' ')); } return out; };
+  /** The shared 4-word phrase of two texts, or '' */
+  const sharedGram = (a, b) => { const gb = grams(b); for (const g of grams(a)) if (gb.has(g)) return g; return ''; };
+  /** Two texts say the same thing: token-set Jaccard >= 0.6 (both with 4+ content words) or a shared 4-word phrase. */
+  function similar(a, b) {
+    const ca = content(a), cb = content(b);
+    if (ca.length >= 4 && cb.length >= 4) { const sb = new Set(cb), inter = ca.filter((x) => sb.has(x)).length; if (inter / (ca.length + cb.length - inter) >= 0.6) return true; }
+    return !!sharedGram(a, b);
+  }
+  const sentences = (t) => String(t || '').split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean);
+  // a tool-like Latin word: Capitalized in mid-sentence, camelCase, with digits, or ALL CAPS
+  function toolsOf(text) {
+    const out = new Set();
+    for (const m of String(text).matchAll(/[A-Za-z][A-Za-z0-9+#.]*[A-Za-z0-9+#]|[A-Z]/g)) {
+      const w = m[0], before = String(text).slice(0, m.index).replace(/\s+$/, ''), start = !before || /[.:;!?]$/.test(before);
+      if (w.length < 2) continue;
+      if (/[A-Z]/.test(w.slice(1)) || /\d/.test(w) || /[+#]/.test(w) || (/^[A-Z]/.test(w) && !start)) out.add(w.toLowerCase());
+    }
+    return out;
+  }
+  /** Findings for the whole CV. lines: [{ key, text, sec: 'summary'|'projects'|'experience'|…, entry }] in reading order.
+   *  → [{ code, keys: [the line(s) to blame], word?, msg }]; codes: repeated_sentence, repeated_phrase, summary_restates, same_tool_two_roles, too_long. */
+  function lintDocument(lines, lang) {
+    const L = (lines || []).filter((l) => l && String(l.text || '').trim());
+    const out = [];
+    const add = (code, key, word, msg) => { if (!out.some((o) => o.code === code && o.keys[0] === key && o.word === word)) out.push({ code, keys: [key], word, msg }); };
+    const bullets = L.filter((l) => l.sec !== 'summary');
+    // the summary against the bullets (and against itself)
+    const sumSent = [];
+    L.filter((l) => l.sec === 'summary').forEach((l) => sentences(l.text).forEach((s) => sumSent.push({ key: l.key, s })));
+    sumSent.forEach((a, i) => {
+      if (bullets.some((b) => similar(a.s, b.text))) add('summary_restates', a.key, undefined, 'משפט בתקציר חוזר על שורה בניסיון או בפרויקטים');
+      if (sumSent.slice(0, i).some((p) => similar(p.s, a.s))) add('repeated_sentence', a.key, undefined, 'משפט שחוזר בתקציר');
+    });
+    // bullet against the earlier bullets
+    const tools = new Map();   // tool → the experience entry it was first seen in
+    bullets.forEach((b, i) => {
+      const norm = (x) => toks(x).join(' ');
+      for (const p of bullets.slice(0, i)) {
+        if (norm(p.text) === norm(b.text)) { add('repeated_sentence', b.key, undefined, 'אותה שורה מופיעה פעמיים'); break; }
+        const g = sharedGram(p.text, b.text);
+        if (g) { add('repeated_phrase', b.key, g, `ביטוי שחוזר בקורות החיים: "${g}"`); break; }
+        if (similar(p.text, b.text)) { add('repeated_phrase', b.key, undefined, 'שורה שאומרת אותו דבר כמו שורה קודמת'); break; }
+      }
+      if (b.sec === 'experience') for (const t of toolsOf(b.text)) {
+        if (tools.has(t) && tools.get(t) !== b.entry) add('same_tool_two_roles', b.key, t, `אותו כלי ב-2 תפקידים: "${t}"`);
+        else if (!tools.has(t)) tools.set(t, b.entry);
+      }
+    });
+    const n = L.reduce((a, l) => a + words(l.text).length, 0);
+    if (n > 450) out.push({ code: 'too_long', keys: [], word: String(n), msg: `${n} מילים, יותר מעמוד אחד` });
+    return out;
+  }
+
+  const api = { lintLine, lintSection, lintDocument, similar, BANNED_EN, BANNED_HE };
   root.CVLint = api;
 })(typeof window !== 'undefined' ? window : globalThis);

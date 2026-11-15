@@ -17,7 +17,7 @@ const EMBED_MODEL = 'gemini-embedding-001';
 const CHAT_MODEL = 'gemini-2.5-flash';
 const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 const SESSION_HOURS = { short: 12, remember: 30 * 24 };   // without and with "remember me"
-const ACTIONS = new Set(['update_application', 'add_application', 'add_event', 'remove_lead', 'create_draft', 'save_cv']);
+const ACTIONS = new Set(['update_application', 'add_application', 'add_event', 'remove_lead', 'create_draft', 'save_cv', 'set_event_state', 'run_feed']);
 const enc = new TextEncoder();
 
 // ---------- helpers ----------
@@ -79,20 +79,24 @@ let epochMemo = { at: 0, v: '' };
 async function sessionEpoch(env) {
   if (!env.LIMITER) return '0';
   if (epochMemo.v && Date.now() - epochMemo.at < 60000) return epochMemo.v;
-  try { epochMemo = { at: Date.now(), v: String(await epochObj(env).epoch()) }; } catch (e) { console.error('epoch', String(e.message || e)); if (!epochMemo.v) return '0'; }
+  try { epochMemo = { at: Date.now(), v: String(await epochObj(env).epoch()) }; } catch (e) { console.error('epoch', String(e.message || e)); if (!epochMemo.v) return null; }
   return epochMemo.v;
 }
 async function signed(req, env, name, purpose) {
   if (!env.SESSION_SECRET) return false;
   const [exp, sig] = cookie(req, name).split('.');
   if (!exp || !sig || !/^\d+$/.test(exp) || Number(exp) < Date.now()) return false;
-  return safeEqual(sig, await hmac(sessionKey(env), `${purpose}|${exp}|${await sessionEpoch(env)}`));
+  const epoch = await sessionEpoch(env);
+  // the epoch object is unreachable: fail closed, but as "maintenance" (503), never as a wrong password (401)
+  if (epoch === null || (env.TEST_HOOKS === '1' && req.headers.get('X-Test-Fail') === 'epoch')) throw new Error('epoch_unavailable');
+  return safeEqual(sig, await hmac(sessionKey(env), `${purpose}|${exp}|${epoch}`));
 }
 const isAuthed = (req, env) => signed(req, env, SESSION_COOKIE, 's');
 // a device that signed in with the right password before: the login's global lockout never shuts it out
 const trustedDevice = (req, env) => signed(req, env, DEVICE_COOKIE, 'd');
 async function sessionCookies(env, remember) {
   const hours = remember ? SESSION_HOURS.remember : SESSION_HOURS.short, epoch = await sessionEpoch(env);
+  if (epoch === null) throw new Error('epoch_unavailable');
   const exp = String(Date.now() + hours * 36e5), dexp = String(Date.now() + DEVICE_DAYS * 864e5);
   return [
     `${SESSION_COOKIE}=${exp}.${await hmac(sessionKey(env), `s|${exp}|${epoch}`)}; ${COOKIE_FLAGS}; Max-Age=${hours * 3600}`,
@@ -177,7 +181,12 @@ async function loginAllowed(req, env, trusted) {
 async function loginFailed(env, trusted) { if (env.LIMITER && !trusted) await loginObj(env, 'all').attempt(LOGIN.all, LOGIN.allWindow, LOGIN.allBlock); }
 async function loginPassed(req, env, trusted) { if (env.LIMITER) await loginObj(env, loginKey(req, trusted)).reset(); }
 // state-changing requests must come from this site's own pages (the browser always sends Origin on them)
-const sameOrigin = (req, url) => { const o = req.headers.get('Origin'); return !o || o === url.origin; };
+// POSTs to /api/private/* must also prove it: an Origin that matches, or Sec-Fetch-Site: same-origin
+const sameOrigin = (req, url, strict = false) => {
+  const o = req.headers.get('Origin');
+  if (o) return o === url.origin;
+  return !strict || req.headers.get('Sec-Fetch-Site') === 'same-origin';
+};
 const hits = new Map();
 async function limited(req, env, bucket, max, windowSec, count = true) {
   const ip = ipOf(req);
@@ -320,8 +329,17 @@ async function chatBudget(req, env) {
   const day = new Date().toISOString().slice(0, 10) + (test ? ':' + test[1] : '');
   const max = test ? Number(test[2]) : Number(env.CHAT_DAILY_MAX) || CHAT_DAILY_MAX;
   try { return await env.LIMITER.get(env.LIMITER.idFromName('chat-day:' + day)).count(max, 2 * 864e5); }
-  catch (e) { console.error('chat budget', String(e.message || e)); return true; }
+  catch (e) { console.error('chat budget', String(e.message || e)); return false; }   // fail closed: keyword answers only
 }
+// the owner's private Gemini routes (gen, Nika in the dashboard) share one daily cap
+const PRIVATE_GEN_DAILY_MAX = 400;
+async function privateGenBudget(env) {
+  if (!env.LIMITER) return true;
+  const max = Number(env.PRIVATE_GEN_DAILY_MAX) || PRIVATE_GEN_DAILY_MAX;
+  try { return await env.LIMITER.get(env.LIMITER.idFromName('private-gen-day:' + new Date().toISOString().slice(0, 10))).count(max, 2 * 864e5); }
+  catch (e) { console.error('private gen budget', String(e.message || e)); return false; }
+}
+const GEN_CAP_MSG = 'הגעת למכסה היומית של הבינה המלאכותית. נסה שוב מחר.';
 const KEYWORD_INTRO = { he: 'הצ\'אט הגיע היום למכסה שלו, אז הנה מה שכתוב אצלי על זה:', en: "The chat has reached today's limit, so here is what my notes say about it:" };
 
 async function publicChat(req, env, ctx) {
@@ -594,6 +612,7 @@ function audit(d) {
 // ---------- private text generation (CV suggestions, application emails, the dashboard agent) ----------
 async function gen(req, env) {
   if (await limited(req, env, 'gen', 60, 600)) return bad('rate_limited', 429);
+  if (!(await privateGenBudget(env))) return json({ ok: false, error: 'daily_cap', message: GEN_CAP_MSG }, 429);
   let body; try { body = await readJson(req, 60000); } catch { return bad('bad_request'); }
   const prompt = String(body.prompt || '').trim().slice(0, 16000);
   if (!prompt) return bad('empty');
@@ -642,7 +661,32 @@ async function wakeDemos() {
   res.forEach((r, i) => { if (r.status === 'rejected' || !r.value.ok) console.error('wake', DEMOS[i], r.status === 'rejected' ? String(r.reason) : r.value.status); });
 }
 
-export default {
+// ---------- temporary problems: a calm message, never a raw error ----------
+// Any uncaught exception (a Durable Object, Apps Script or Gemini failure, the session epoch being unreachable) ends
+// here: a page request gets public/maintenance.html with 503, an /api/* call gets JSON with 503.
+// Manual switch: set the wrangler var MAINTENANCE=1 (and deploy) and every page shows the maintenance page and every
+// /api/* call answers 503, EXCEPT /api/push, /api/telegram and the signed-in owner (the dashboard, its API and the
+// sign-in page keep working so the owner can still work). Remove the var to open the site again.
+const MAINT_JSON = { ok: false, error: 'maintenance', message_he: 'האתר בשיפוצים קצרים, נחזור בקרוב', message_en: "We're doing a short update, back soon" };
+const MAINT_FALLBACK = '<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>האתר בשיפוצים קצרים</title><body style="font-family:system-ui,sans-serif;background:#eceae8;color:#2b3445;text-align:center;padding:48px 16px"><h1>האתר בשיפוצים קצרים, נחזור בקרוב</h1><p dir="ltr">We\'re doing a short update, back soon</p></body></html>';
+const wantsHtml = (req, p) => (req.method === 'GET' || req.method === 'HEAD') && !p.startsWith('/api/') && (/text\/html/.test(req.headers.get('Accept') || '') || p === '/' || p === '/app' || p === '/login');
+async function maintenanceResponse(req, env, p) {
+  const extra = { 'Retry-After': '300', 'Cache-Control': 'no-store' };
+  if (!wantsHtml(req, p)) {
+    // other requests (api calls, POSTs, scripts) get the JSON, so a page's own script can show the same words
+    return json(MAINT_JSON, 503, extra);
+  }
+  let html = MAINT_FALLBACK;
+  try {
+    const u = new URL(req.url); u.pathname = '/maintenance';
+    let r = await env.ASSETS.fetch(new Request(u, { method: 'GET' }));
+    if (r.status >= 300 && r.status < 400 && r.headers.get('Location')) r = await env.ASSETS.fetch(new Request(new URL(r.headers.get('Location'), u), { method: 'GET' }));
+    if (r.ok) html = await r.text();
+  } catch { /* the inline page above */ }
+  return withHeaders(new Response(req.method === 'HEAD' ? null : html, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } }), extra);
+}
+
+const worker = {
   async scheduled(event, env, ctx) {
     // two crons in wrangler.toml: the demos in work hours, and Nika's reminders every 5 minutes
     if (event.cron === '*/5 * * * *') { ctx.waitUntil(sendDueReminders(env, appsPost)); ctx.waitUntil(syncCommands(env).catch(() => {})); ctx.waitUntil(warmData(env, ctx, appsData).catch((e) => console.error('nika: warm', String(e.message || e)))); }
@@ -654,6 +698,13 @@ export default {
     const url = new URL(req.url);
     const p = url.pathname.replace(/\/+$/, '') || '/';
     try {
+      const hooks = env.TEST_HOOKS === '1';
+      if (hooks && req.headers.get('X-Test-Fail') === 'throw') throw new Error('test: forced failure');
+      // the manual switch (see "temporary problems" above); owner and the two machine endpoints stay open
+      if ((env.MAINTENANCE === '1' || (hooks && req.headers.get('X-Test-Maintenance') === '1')) && p !== '/api/push' && p !== '/api/telegram') {
+        const ownerPath = p === '/login' || p === '/login.html' || p === '/api/login' || p === '/api/logout' || /^\/js\/login-/.test(p);
+        if (!ownerPath && !(await isAuthed(req, env))) return maintenanceResponse(req, env, p);
+      }
       // Nika on Telegram (src/nika.js): only Telegram, with the webhook secret, and only {{FIRST_NAME_EN}}'s chat
       if (p === '/api/telegram' && req.method === 'POST') {
         return telegramWebhook(req, env, ctx, { ...nikaDeps(), webhookSecret: await tgSecret(env) });
@@ -662,7 +713,7 @@ export default {
       if (p === '/api/t' && req.method === 'POST') return track(req, env, ctx);
       // Apps Script, at the end of every hourly run: header token only (src/push.js)
       if (p === '/api/push' && req.method === 'POST') return pushRoute(req, env, ctx, { limited, bad, json, safeEqual, appsData, invalidateData, hmac });
-      if (req.method === 'POST' && (p === '/api/login' || p === '/api/logout' || p.startsWith('/api/private/')) && !sameOrigin(req, url)) return bad('bad_origin', 403);
+      if (req.method === 'POST' && (p === '/api/login' || p === '/api/logout' || p.startsWith('/api/private/')) && !sameOrigin(req, url, p.startsWith('/api/private/'))) return bad('bad_origin', 403);
       if (p === '/api/login' && req.method === 'POST') {
         // see LOGIN above: every attempt is counted first; 5 wrong → this network is blocked for 24 hours
         const trusted = await trustedDevice(req, env);
@@ -684,12 +735,16 @@ export default {
         }
         if (!env.APPS_SCRIPT_URL || !env.APPS_SCRIPT_TOKEN) return bad('not_configured', 500);
         if (p === '/api/private/data' && req.method === 'GET') {
-          try { return json(await appsData(env, ctx, url.searchParams.get('fresh') === '1')); } catch (e) { return bad('data_unavailable', 502); }
+          // at most one fresh read per 10 seconds: a faster call gets the cached data
+          const fresh = url.searchParams.get('fresh') === '1' && !(dataMemo.data && Date.now() - dataMemo.at < 10000);
+          try { return json(await appsData(env, ctx, fresh)); } catch (e) { return bad('data_unavailable', 502); }
         }
         if (p === '/api/private/action' && req.method === 'POST') {
+          if (await limited(req, env, 'action', 60, 600)) return bad('rate_limited', 429);
           // save_cv carries a small Word file (base64); every other action stays under 20 KB
           let body; try { body = await readJson(req, 400000); } catch { return bad('bad_request'); }
           if (!ACTIONS.has(body.action)) return bad('unknown_action');
+          if (body.action === 'run_feed' && (await limited(req, env, 'run_feed', 6, 3600))) return bad('rate_limited', 429);
           if (body.action !== 'save_cv' && JSON.stringify(body).length > 20000) return bad('too_large', 413);
           const { token, ...rest } = body;
           try { const out = await appsPost(env, rest); ctx.waitUntil(invalidateData()); return json(out, out.ok ? 200 : 400); } catch { return bad('action_failed', 502); }
@@ -699,6 +754,7 @@ export default {
         if (p === '/api/private/nika' || p === '/api/private/nika/decide') {
           if (!env.BOT) return bad('not_configured', 500);
           if (req.method === 'POST' && (await limited(req, env, 'nika', 60, 600))) return bad('rate_limited', 429);
+          if (req.method === 'POST' && p === '/api/private/nika' && !(await privateGenBudget(env))) return json({ ok: false, error: 'daily_cap', message: GEN_CAP_MSG }, 429);
           const r = await nikaWeb(req, env, ctx, nikaDeps(), p);
           return json(r.body, r.status);
         }
@@ -746,7 +802,9 @@ export default {
       if (/^\/+js\/+app-/i.test(dp)) return p.startsWith('/js/app-') && (await isAuthed(req, env)) ? serveAsset(env, req, p) : bad('not_found', 404);
       return withHeaders(await env.ASSETS.fetch(req));
     } catch (e) {
-      return bad('server_error', 500);
+      console.error('fatal', p, String((e && e.message) || e));
+      return maintenanceResponse(req, env, p);
     }
   },
 };
+export default { scheduled: worker.scheduled, fetch: worker.fetch };

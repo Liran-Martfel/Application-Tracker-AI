@@ -89,10 +89,9 @@ function updateRow_(tab, id, patch) {
   const row = findRow_(sh, id);
   if (row < 0) return false;
   const head = header_(sh);
-  const cur = sh.getRange(row, 1, 1, head.length).getValues()[0];
-  head.forEach((k, i) => { if (Object.prototype.hasOwnProperty.call(patch, k)) cur[i] = patch[k]; });
-  // every cell is written back, and the Sheet returns a guarded value without its ', so all of them are guarded again
-  sh.getRange(row, 1, 1, head.length).setValues([cur.map(safeCell_)]);
+  // only the patched cells are written: writing the whole row back moved every untouched date by a day
+  // (the Sheet's time zone and the script's differ), and it re-wrote cells nobody asked to change
+  head.forEach((k, i) => { if (Object.prototype.hasOwnProperty.call(patch, k)) sh.getRange(row, i + 1).setValues([[safeCell_(patch[k])]]); });
   return true;
 }
 function slug_(s) {
@@ -158,6 +157,9 @@ function doPost(e) {
   if (body.action === 'data') return data_();   // a read: no lock needed
   if (body.action === 'task_state') return json_(nikaTaskState_(body));   // Push.gs: a read of Google Tasks, no lock
   const lock = LockService.getScriptLock();
+  if (body.action === 'run_feed') {   // runs the hourly feed now; it takes its own locks, so it must not hold this one
+    try { return json_(act_(body)); } catch (err) { return json_({ ok: false, error: String(err && err.message || err) }); }
+  }
   try { lock.waitLock(20000); } catch (err) { return json_({ ok: false, error: 'busy' }); }
   try {
     const r = act_(body);
@@ -167,6 +169,24 @@ function doPost(e) {
   } finally {
     lock.releaseLock();
   }
+}
+
+const RUN_FEED_GAP_MS = 2 * 60 * 1000;
+function runFeedNow_() {
+  const props = PropertiesService.getScriptProperties();
+  // the gap check and the timestamp are one step under the lock, so two quick calls cannot both pass
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return { ok: false, error: 'busy' };   // the hourly run (or another action) is in progress
+  try {
+    const lastRun = Number(props.getProperty('run_feed_at') || 0);
+    if (lastRun && Date.now() - lastRun < RUN_FEED_GAP_MS) return { ok: false, error: 'too_soon' };
+    props.setProperty('run_feed_at', String(Date.now()));
+  } finally {
+    lock.releaseLock();   // runFeed takes its own locks
+  }
+  runFeed();
+  const st = readTab_('סטטוס')[0] || {};
+  return { ok: true, new_mails: Number(st.new_mails) || 0, new_jobs: Number(st.new_jobs) || 0 };
 }
 
 function act_(b) {
@@ -213,6 +233,16 @@ function act_(b) {
         mail_state: clean_(b.mail_state || 'נקרא'), thread_id: clean_(b.thread_id || ''), msg_id: '' });
       return { ok: true, id };
     }
+    case 'set_event_state': {   // { id, state: 'עניתי' | 'לא רלוונטי' } → mail_state 'שלחת תגובה' | 'לא רלוונטי', action off
+      if (!b.id) return { ok: false, error: 'missing id' };
+      if (b.state !== 'עניתי' && b.state !== 'לא רלוונטי') return { ok: false, error: 'bad state' };
+      if (findRow_(sheetOf_(E), b.id) < 0) return { ok: false, error: 'not found' };
+      const mail_state = b.state === 'עניתי' ? 'שלחת תגובה' : 'לא רלוונטי';
+      updateRow_(E, b.id, { mail_state, action: false });
+      return { ok: true, id: b.id, mail_state };
+    }
+    case 'run_feed':   // the dashboard's "update now": one run at most every 2 minutes
+      return runFeedNow_();
     case 'remove_lead': {
       if (!b.id) return { ok: false, error: 'missing id' };
       const sh = sheetOf_(L); const row = findRow_(sh, b.id);
@@ -222,7 +252,7 @@ function act_(b) {
     }
     case 'create_draft': {
       const to = String(b.to || '').trim();
-      if (to && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) return { ok: false, error: 'bad address' };
+      if (to && (/[,;<>"\s]/.test(to) || !/^[^@]+@[^@]+\.[^@]+$/.test(to))) return { ok: false, error: 'bad address' };
       if (!b.subject && !b.body) return { ok: false, error: 'empty draft' };
       const d = GmailApp.createDraft(to, String(b.subject || '').slice(0, 300), String(b.body || '').slice(0, 10000));
       return { ok: true, draft_id: d.getId(), url: 'https://mail.google.com/mail/#drafts' };

@@ -55,6 +55,9 @@ const events = Array.from({ length: 64 }, (_, i) => {
   };
 });
 // a second submission event on one thread ("קורות חיים נשלחו" and "המועמדות התקבלה")
+// a fresh mail that waits for an answer (today, action) - the buttons "עניתי" / "לא רלוונטי" act on it
+const WAIT_APP = applications[1];
+const waitEvent = { id: 'ev-wait-1', date: new Date().toISOString().slice(0, 10), company: WAIT_APP.company, role: WAIT_APP.role, kind: 'פנייה', text: 'נשמח לשוחח, מתי נוח?', link: WAIT_APP.link, action: 'TRUE', mail_state: 'נקרא — מחכה לתגובה שלך', thread_id: 'twait-1', msg_id: '' };
 events[63] = { ...events[0], id: 'ev-64', text: 'אישור: המועמדות התקבלה', mail_state: 'נקרא' };
 const prep = applications.filter((a) => ['בתהליך', 'ראיון'].includes(a.status)).slice(0, 1).map((a, i) => ({
   id: 'prep-' + (i + 1), app_id: a.id, company: a.company, role: a.role, created: a.last_update, stage: a.status === 'ראיון' ? 'ראיון טכני' : 'מטלת בית',
@@ -64,7 +67,7 @@ const FITS = ['מתאים מאוד', 'מתאים', 'אולי'];
 const job_leads = Array.from({ length: 2 }, (_, i) => ({
   id: 'lead-' + (i + 1), company: ['Quanta AI', 'Dror Data', 'Yarden Labs', 'Peleg Systems', 'Brosh Cloud', 'Tavor Security', 'Hermon Bio', 'Alon Retail'][i], role: ROLES[(i + 2) % ROLES.length],
   seen: day(TODAY, -i), fit: FITS[i % 3], why: 'Python ו-ML כמו בפרויקטים שלך', origin: i % 2 ? 'בינלאומית' : 'ישראלית', location: ['תל אביב', 'הרצליה', 'היברידי', 'פתח תקווה'][i % 4],
-  status: i === 7 ? 'לא אומתה' : 'פתוחה', about: 'חברת מוצר בצמיחה', role_desc: 'פיתוח מודלים וניתוח נתונים בצוות דאטה', link: 'https://example.com/jobs/' + (i + 1), mail_link: 'https://mail.google.com/mail/u/0/#inbox/lead' + i, source: 'LinkedIn Alerts',
+  status: i === 7 ? 'לא אומתה' : 'פתוחה', about: 'חברת מוצר בצמיחה', role_desc: i === 0 ? 'פיתוח מודלים וניתוח נתונים בצוות דאטה. קורות חיים ל-hr@quanta.example' : 'פיתוח מודלים וניתוח נתונים בצוות דאטה', link: 'https://example.com/jobs/' + (i + 1), mail_link: 'https://mail.google.com/mail/u/0/#inbox/lead' + i, source: 'LinkedIn Alerts',
 }));
 const mails = Array.from({ length: 20 }, (_, i) => ({
   date: day(TODAY, -i), company: i < 13 ? applications[i * 3].company : 'Fresh Co ' + i, subject: ['עדכון לגבי מועמדותך', 'Interview invitation', 'מטלת בית', 'Application received'][i % 4],
@@ -149,6 +152,7 @@ function cvAnswer(prompt) {
     projects: [{ title: L('חיזוי עיכובים'), bullets: [L('פיתחתי מערכת', 'פיתחתי מערכת לחיזוי עיכובים במשלוחים על בסיס מודל Random Forest, שרצה ב-Docker באתר חי עם FastAPI.', true)] },
       { title: L('ShelfScan'), bullets: [L('בניתי כלי')] }],
     education: [{ title: L('2024 – היום'), bullets: [] }, { title: L('2016 – 2020'), bullets: [] }],
+    soft_skills: [{ text: 'חשיבה אנליטית', src: [L('אבחון ותיקון').src[0]] }, { text: 'הובלת צוותים', src: [L('הובלתי משמרת').src[0]] }, { text: 'חשיבה פיננסית', src: [] }],
     missing: ['Docker', 'AWS'],
   };
   return {
@@ -160,11 +164,12 @@ function cvAnswer(prompt) {
     projects: [{ title: L('Delivery Delay'), bullets: [L('Developed a delivery', 'Developed a delivery delay prediction system based on a Random Forest model, running in Docker on a live website.', true)] },
       { title: L('ShelfScan'), bullets: [L('Built a Python')] }],
     education: [{ title: L('2024 – Present'), bullets: [] }, { title: L('2016 – 2020'), bullets: [] }],
+    soft_skills: [{ text: 'Analytical thinking', src: [L('Diagnosed').src[0]] }, { text: 'Team leadership', src: [L('Led the evening').src[0]] }],
     missing: ['Docker', 'AWS'],
   };
 }
 const data = () => ({
-  ok: true, applications, events: [...events, ...EXTRA.events], prep, job_leads: [...job_leads, ...EXTRA.job_leads], mails, jobs, profile, status: { last_run: TODAY + ' 09:00' }, interviews: EXTRA.interviews, code_version: GS_VERSION,
+  ok: true, applications, events: [...events, waitEvent, ...EXTRA.events], prep, job_leads: [...job_leads, ...EXTRA.job_leads], mails, jobs, profile, status: { last_run: TODAY + ' 09:00' }, interviews: EXTRA.interviews, code_version: GS_VERSION,
   cv: { text_en: CV_EN, text_he: CV_HE },
   live: { unread: ['t1001', 't1003'], sent: [{ thread_id: 'zz-fu-1', date: day(applications[8].applied, 12) + 'T10:00:00', to: [applications[8].direct_contact] }, { thread_id: 't1044', date: TODAY + 'T08:00:00', to: ['x@example.com'] }] },
   at: new Date().toISOString(),
@@ -185,6 +190,8 @@ http.createServer((req, res) => {
       if (j.token !== TOKEN) return send(res, 200, { ok: false, error: 'unauthorized' });
       if (j.action === 'data') return send(res, 200, data());   // reads come by POST (the token stays out of URLs)
       if (j.action === 'create_draft') return send(res, 200, { ok: true, draft_id: 'd1', url: 'https://mail.google.com/mail/#drafts' });
+      if (j.action === 'set_event_state') { const ev = [...events, waitEvent, ...EXTRA.events].find((x) => x.id === j.id); if (!ev) return send(res, 200, { ok: false, error: 'not found' }); ev.mail_state = j.state === 'עניתי' ? 'שלחת תגובה' : 'לא רלוונטי'; ev.action = 'FALSE'; return send(res, 200, { ok: true }); }
+      if (j.action === 'run_feed') return send(res, 200, { ok: true, new_mails: 0, new_jobs: 0 });
       if (j.action === 'add_task') return send(res, 200, /FAILTASK/.test(j.title || '') ? { ok: false, error: 'no list' } : { ok: true, task_id: 'task-' + ++TASK_N });
       if (j.action === 'save_cv') return send(res, 200, { ok: true, url: 'https://drive.google.com/file/d/mock-cv', app_id: j.app_id || '' });
       if (j.action === 'task_state') return send(res, 200, { ok: true, done: (j.ids || []).filter((id) => TASKS_DONE.has(id)) });

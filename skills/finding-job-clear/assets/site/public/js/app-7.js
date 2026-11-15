@@ -16,10 +16,31 @@
     if (!v.length) return [];
     const [h, ...r] = v; return r.map((x) => Object.fromEntries(h.map((k, i) => [k, x[i] ?? ''])));
   }
+  // "update now": runs the hourly script on demand (run_feed), then reads the data fresh
+  const runBtn = el('button', { type: 'button', class: 'jt-refresh jt-feed-run', text: 'עדכון עכשיו' });
+  const runMsg = el('span', { class: 'jt-note jt-feed-run-msg', role: 'status' });
+  const runWhen = el('span', { class: 'jt-note jt-feed-run-when' });
+  // the header row's action group: last-run time + the button, at the end of the row (left in RTL); wraps under the title on a phone
+  const runBox = () => el('div', { class: 'jt-feed-actions' }, runMsg, runWhen, runBtn);
+  const hhmm = (v) => { const d = new Date(v); return isNaN(d) ? '' : d.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit', hour12: false }); };
+  runBtn.addEventListener('click', async () => {
+    runBtn.disabled = true; runBtn.textContent = 'מעדכן…'; runMsg.textContent = '';
+    try {
+      const r = await window.SITE.action({ action: 'run_feed' });
+      if (r && r.ok === false) throw new Error(r.error || 'failed');
+      await window.dash.refresh();
+      runMsg.textContent = '';
+    } catch (e) {
+      const code = String(e && e.message || e);
+      runMsg.textContent = /too_soon/.test(code) ? 'עודכן הרגע, נסה שוב בעוד כמה דקות.' : /busy/.test(code) ? 'העדכון האוטומטי רץ כרגע, נסה שוב בעוד דקה.' : 'העדכון נכשל, נסה שוב.';
+    }
+    runBtn.disabled = false; runBtn.textContent = 'עדכון עכשיו';
+  });
   function render() {
     if (err) { status.textContent = err; return; }
     if (!mails && !jobs) return;
     status.textContent = last ? 'עודכן לאחרונה ' + last : '';
+    runWhen.textContent = last && hhmm(last) ? 'עודכן ' + hhmm(last) : '';
     const evs = (window.dash?.data('events').data) || [];
     const threads = new Set(evs.map((e) => e.thread_id).filter(Boolean));
     const archived = window.JT?.archivedThreads || new Set();
@@ -34,20 +55,10 @@
           el('div', { class: 'jt-feed-main' }, el('b', {}, link), el('small', { text: [m.company, m.date, m.direction === 'יוצא' ? 'נשלח ממך' : ''].filter(Boolean).join(' · ') })),
           isNew ? el('span', { class: 'jt-feed-new', text: 'חדש' }) : el('span')));
       });
-      mailsBox.append(el('h3', { text: 'מיילים אחרונים על ההגשות' }), ul);
-    } else mailsBox.append(el('p', { class: 'jt-note', text: 'אין מיילים חדשים על ההגשות בימים האחרונים.' }));
-    const have = new Set(((window.dash?.data('job_leads').data) || []).map((l) => norm(l.company) + '|' + norm(l.role)));
-    const apps = new Set(((window.dash?.data('applications').data) || []).map((a) => norm(a.company) + '|' + norm(a.role)));
-    const fresh = (jobs || []).filter((j) => j.fit !== 'אולי' && !have.has(norm(j.company) + '|' + norm(j.title)) && !apps.has(norm(j.company) + '|' + norm(j.title)))
-      .sort((a, b) => (a.fit === 'מתאים מאוד' ? 0 : 1) - (b.fit === 'מתאים מאוד' ? 0 : 1) || b.seen.localeCompare(a.seen)).slice(0, 10);
+      mailsBox.append(el('div', { class: 'jt-feed-head' }, el('h3', { text: 'מיילים אחרונים על ההגשות' }), runBox()), ul);
+    } else mailsBox.append(el('div', { class: 'jt-feed-head' }, el('p', { class: 'jt-note', text: 'אין מיילים חדשים על ההגשות בימים האחרונים.' }), runBox()));
+    // new jobs are shown in one place only: "משרות שכדאי להגיש אליהן" (after Gemini's scoring, with the CV button)
     jobsBox.replaceChildren();
-    if (fresh.length) {
-      const ul = el('ul', { class: 'jt-feed-list' });
-      fresh.forEach((j) => ul.append(el('li', {}, el('span', { class: 'jt-feed-kind ' + (j.fit === 'מתאים מאוד' ? 'k-good' : ''), text: j.fit }),
-        el('div', { class: 'jt-feed-main' }, el('b', {}, el('a', { href: window.safeHref(j.link), target: '_blank', rel: 'noopener noreferrer', text: j.title })), el('small', { text: [j.company, j.location, j.seen].filter(Boolean).join(' · ') })),
-        el('span', { class: 'jt-feed-new', text: 'משרה חדשה' }))));
-      jobsBox.append(el('h3', { text: 'משרות חדשות מההתראות (לפני הדירוג של Gemini)' }), ul);
-    }
   }
   // site version: the hourly feed tabs (מיילים, משרות, סטטוס) arrive with /api/private/data
   window.dash?.onData(() => {

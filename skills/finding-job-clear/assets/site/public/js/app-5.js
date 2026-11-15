@@ -4,12 +4,12 @@
     let targets = [];
     const fill = () => {
       const L = dash.data('job_leads'), A = dash.data('applications');
-      const leads = L.status === 'ok' ? (L.data || []).filter((r) => !/לא אומתה/.test(r.status || '')) : [];
+      const leads = L.status === 'ok' ? (L.data || []).filter((r) => !/לא אומתה|לא רלוונטי/.test(r.status || '')) : [];   // 'לא רלוונטי' leads never show
       const apps = A.status === 'ok' ? (A.data || []).filter((r) => r.status !== 'נדחה') : [];
       const prev = sel.value;
       targets = [
         ...apps.map((r) => ({ key: 'a:' + r.id, group: 'הגשות פתוחות', company: r.company, role: r.role, job_id: r.job_id || '', link: r.link || '', desc: r.next_step || '', origin: r.origin || '', contact: r.direct_contact || '' })),
-        ...leads.map((r) => ({ key: 'l:' + r.id, group: 'משרות שכדאי להגיש', company: r.company, role: r.role, job_id: '', link: r.link || '', desc: r.role_desc || r.about || '', origin: r.origin || '' })),
+        ...leads.map((r) => ({ key: 'l:' + r.id, group: 'משרות שכדאי להגיש', company: r.company, role: r.role, job_id: '', link: r.link || '', desc: r.role_desc || r.about || '', origin: r.origin || '', contact: window.JT.leadEmail(r) })),
       ];
       sel.replaceChildren(new Option('בלי משרה מסוימת — שיפור כללי', ''));
       ['משרות שכדאי להגיש', 'הגשות פתוחות'].forEach((g) => {
@@ -88,18 +88,29 @@
       if (to && !EMAIL_OK.test(to)) { sStat.textContent = 'הכתובת לא תקינה.'; return; }
       if (!sText.value.trim()) { sStat.textContent = 'המייל ריק.'; return; }
       sMake.disabled = true; sStat.textContent = 'שומר טיוטה ב-Gmail…';
+      const openIt = autoOpen; autoOpen = false;
       try {
         const p = await window.SITE.action({ action: 'create_draft', to, subject: sSubj.value.trim(), body: sText.value });
         sStat.replaceChildren('נשמרה ב-Gmail ולא נשלחה. לצרף את קובץ קורות החיים בטיוטה ב-Gmail ולשלוח בעצמך. ');
         const a = document.createElement('a'); a.href = window.safeHref(p.url, 'https://mail.google.com/mail/#drafts'); a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = 'לפתיחת הטיוטות ↗'; sStat.append(a);
-      } catch (e) { sStat.textContent = 'לא הצלחתי ליצור טיוטה. אפשר להעתיק ולהדביק ב-Gmail.'; sMake.disabled = false; }
+        if (openIt) { if (autoWin && !autoWin.closed) { autoWin.location = a.href; } else window.open(a.href, '_blank'); autoWin = null; }
+      } catch (e) { sStat.textContent = 'לא הצלחתי ליצור טיוטה. אפשר להעתיק ולהדביק ב-Gmail.'; sMake.disabled = false; if (openIt && autoWin) { try { autoWin.close(); } catch (e2) {} autoWin = null; } }
     });
-    let applySeq = 0;
-    window.JT.apply = async (key) => {
+    // a lead with an e-mail to apply to: the button writes the mail, saves a Gmail draft and opens it; otherwise it opens the job page
+    const MAILRE = /[A-Za-z0-9][\w.+-]*@[\w-]+(?:\.[\w-]+)+/;
+    window.JT.leadEmail = (r) => { for (const v of [r.apply_email, r.direct_contact, r.role_desc, r.about, r.why]) { const m = String(v || '').match(MAILRE); if (m) return m[0]; } return ''; };
+    window.JT.applyLead = (r) => {
+      const to = window.JT.leadEmail(r);
+      if (!to) { if (/^https:\/\//.test(String(r.link || ''))) window.open(r.link, '_blank', 'noopener,noreferrer'); else window.JT.apply('l:' + r.id); return; }
+      autoWin = window.open('', '_blank');
+      window.JT.apply('l:' + r.id, { auto: true, to, subject: r.role + ' - ' + window.SITE.ME.name });
+    };
+    let applySeq = 0, autoWin = null, autoOpen = false;
+    window.JT.apply = async (key, opts = {}) => {
       if ([...sel.options].some((o) => o.value === key)) sel.value = key;
       const t = targets.find((x) => x.key === sel.value), cv = cvFor(t), seq = ++applySeq;
       sTitle.textContent = t ? `הגשה ל-${t.company}` : 'הגשת קורות חיים';
-      sTo.value = t?.contact || ''; sSubj.value = ''; sText.value = ''; sCopy.textContent = 'העתקה'; sMake.disabled = true; sOpen.disabled = true;
+      sTo.value = opts.to || t?.contact || ''; sSubj.value = ''; sText.value = ''; sCopy.textContent = 'העתקה'; sMake.disabled = true; sOpen.disabled = true;
       sheet.hidden = false;
       if (!cv.text) { sStat.textContent = 'לא מצאתי קורות חיים בגיליון (הלשונית "קורות חיים"). אפשר לכתוב את המייל כאן ידנית.'; sMake.disabled = false; sOpen.disabled = false; return; }
       sStat.textContent = 'Gemini כותב מייל הגשה…';
@@ -111,10 +122,10 @@
 החזר JSON בלבד: {"subject":"…","body":"…"}` });
         if (seq !== applySeq) return;
         const j = parseJSON(raw) || { subject: '', body: raw };
-        sSubj.value = String(j.subject || ''); sText.value = String(j.body || '').trim();
+        sSubj.value = opts.subject || String(j.subject || ''); sText.value = String(j.body || '').trim();
         sStat.textContent = 'אפשר לערוך, ואז לפתוח ב-Gmail ולצרף את קורות החיים.';
       } catch (e) { if (seq === applySeq) sStat.textContent = 'Gemini לא הצליח לכתוב כרגע. אפשר לנסות שוב או לכתוב ידנית.'; }
-      finally { if (seq === applySeq) { sMake.disabled = false; sOpen.disabled = false; sText.focus({ preventScroll: true }); } }
+      finally { if (seq === applySeq) { sMake.disabled = false; sOpen.disabled = false; sText.focus({ preventScroll: true }); if (opts.auto && sText.value.trim()) { autoOpen = true; sMake.click(); } else if (autoWin) { try { autoWin.close(); } catch (e) {} autoWin = null; } } }
     };
     document.getElementById('cv-apply').addEventListener('click', () => window.JT.apply(sel.value));
   })();

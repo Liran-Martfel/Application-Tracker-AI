@@ -24,6 +24,15 @@ The system has two halves that must run the same code: the **site** (Cloudflare 
    new secret), walk the user through it now.
 7. **Check:** run `runFeed` once; Nika sends no "⚠️ … מאחור" message; the dashboard loads. Update `setup.notes`.
 
+## What is new in 2026.11.15.6 (tell the user in plain words)
+- Dashboard: one exact total with open / rejected / archived, "עדכון עכשיו", reply buttons ("עניתי" / "לא רלוונטי"), applications per job inside a shared mail thread, a redesigned look like the public site.
+- Archive rules: rejected, "לא רלוונטי", the user's own declining reply, 45 days of silence. Follow-up only with a direct email and after 10 days. Prep pages only for an open application with an invite mail. Closed LinkedIn jobs are dropped.
+- Security: strict Origin check on private POSTs, rate limits (actions, "update now", private Gemini), a draft recipient is validated.
+- Maintenance page (`public/maintenance.html`, 503 on server errors, `MAINTENANCE=1` to close on purpose) and `run_worker_first` gets `"/"` in `wrangler.toml`: copy the new `wrangler.toml` lines, keep the user's name and secrets.
+- CV upgrade rewrite (repaired Hebrew source, one summary, a skills line, linter).
+- **One-time check for the user:** the Sheet's time zone must equal the script's (`references/apps-script-setup.md`, section 1 step 3), otherwise dates shift by a day.
+- New file in the template: `public/maintenance.html` (copy it; it has no placeholders to fill).
+
 ## Updating your own changes (when Claude changes the code for the user)
 - A change in `apps-script/` or in the site that the other half depends on → raise `CODE_VERSION` on **both** sides
   (format `YYYY.MM.DD`, a second release the same day `YYYY.MM.DD.2`); `node scripts/check-version.mjs` must pass.

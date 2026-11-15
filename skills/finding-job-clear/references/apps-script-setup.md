@@ -43,7 +43,10 @@ Nothing in them sends email to anyone except the user's own digest, and nothing 
 ## 1. Create the project (the user, once)
 1. Open **https://script.google.com** → **New project** (פרויקט חדש), rename it "Job Feed".
 2. **Services** (שירותים, left panel) → **+** → **Google Tasks API** → **Add**.
-3. **Project Settings** (⚙️ הגדרות הפרויקט) → Time zone = the user's.
+3. **Time zone, in two places, the same zone (required):**
+   - **Project Settings** (⚙️ הגדרות הפרויקט) → Time zone = the user's. It must match `timeZone` in `appsscript.json` and `API_TZ` (top of `Api.gs`) and the zone names in `lcDay_` (`Lifecycle.gs`); the template ships with `Asia/Jerusalem`, so for any other zone change all of them to the user's zone (e.g. `America/New_York`) before the first push.
+   - **The Google Sheet** → File (קובץ) → Settings (הגדרות) → Time zone (אזור זמן) = **the same zone as the script**. If they differ, every date written to the Sheet can move by a day.
+   - **Check (by hand, together with the user; the script does not test it):** open the Sheet's settings and the script's Project Settings side by side and read both zones aloud. Claude can also confirm with the Sheets connector (`get_spreadsheet` shows the Sheet's `timeZone`). The site's own daily jobs and the morning-brief hour use the zone in `src/index.js` (`Asia/Jerusalem` by default): change it too for another zone.
 4. Put the 10 files in: route A or route B below.
 5. **Project Settings** → **Script Properties**:
    - `GEMINI_KEY` = a Gemini key used only by this script (`references/gemini-setup.md`, step 3). Optional: without it the AI steps are skipped quietly.
@@ -105,6 +108,7 @@ Full guide: `references/updating.md`. In short:
 | "Exceeded maximum execution time" | Each run may last 6 minutes; the feed continues next hour |
 | The Sheet stays empty | Check Executions; confirm `SHEET_ID` and that the script's account can open the Sheet |
 | The site's dashboard says the data is unavailable | `APPS_SCRIPT_URL` must end in `/exec`, the token must match `API_TOKEN`, and the web app must be deployed again after `Api.gs` changed |
+| Dates in the Sheet are a day off | The Sheet's time zone differs from the script's: set both to the same zone (section 1, step 3) |
 | Two copies of every row | Two `runFeed` triggers: delete one under **Triggers** |
 | `setupProfile` / `setupAll` not in the Run list | The list shows the open file's functions only: open `Shared` (setupProfile) or `Visitors` (setupAll) |
 | Nika: "⚠️ קוד ה-Apps Script מאחור" | Not every file was updated, or the web app still runs old code: push again (`references/updating.md`) |

@@ -255,6 +255,7 @@ async function ask(text) {
   send.disabled = true;
   try {
     const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: text, history: history.slice(-6), sid: stats.sid }) });
+    if (r.status >= 500) throw new Error('maint');   // 503 maintenance or any server trouble: the calm message below
     if (!r.ok) throw new Error(r.status);
     const j = await r.json();
     const m = bubble('msg ai', j.answer);
@@ -273,7 +274,14 @@ async function ask(text) {
     }
     $('#demo').hidden = j.mode !== 'demo';
     history.push({ role: 'user', text }, { role: 'assistant', text: j.answer });
-  } catch { sk.replaceWith(el('div', 'msg err', T[lang].fail)); }
+  } catch (e) {
+    if (e instanceof TypeError || (e && e.message === 'maint')) {
+      // the server is down for a moment (or the network): a friendly line in both languages, never a raw error
+      const m = el('div', 'msg err'); m.setAttribute('role', 'status');
+      const he = el('div', '', 'האתר בשיפוצים קצרים, נחזור בקרוב'), en = el('div', '', "We're doing a short update, back soon");
+      he.dir = 'rtl'; en.dir = 'ltr'; m.append(he, en); sk.replaceWith(m);
+    } else sk.replaceWith(el('div', 'msg err', T[lang].fail));
+  }
   finally { send.disabled = false; log.scrollTop = log.scrollHeight; }
 }
 $('#form').addEventListener('submit', (e) => { e.preventDefault(); ask(q.value); });

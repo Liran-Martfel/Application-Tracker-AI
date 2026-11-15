@@ -4,7 +4,7 @@
   dash.onData(() => {
     const raw = dash.raw(), lr = raw?.status?.last_run;
     lastRun.textContent = lr ? 'הסקריפט ב-Google עדכן את הגיליון לאחרונה: ' + String(lr).replace(/^(d{4})-(d{2})-(d{2})/, '$3.$2.$1') : '';
-    banner.hidden = dash.data('applications').status !== 'error';
+    banner.hidden = dash.data('applications').status !== 'error' || !!window.maintenanceOn;
   });
   retry.addEventListener('click', async () => { retry.disabled = true; retry.textContent = 'טוען…'; await dash.refresh(); retry.disabled = false; retry.textContent = 'לנסות שוב'; });
 

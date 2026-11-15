@@ -6,6 +6,7 @@
  *  3) a follow-up you sent in the application's mail thread → recorded on the application ("נשלח פולואפ"), the clock restarts
  *  4) 45 days with no news (no mail from the company, no update, no follow-up of yours) → the application goes to the archive;
  *     a new mail from the company brings it back
+ *  5) mails marked "לא נקרא" in the events tab that you have read in Gmail since → "נקרא", so no part shows old mail as new
  * Uses readTab_/updateRow_/appendRow_/slug_/plusDays_/today_ (Api.gs) and taskListId_/BLOCKED/TASK_LIST (Code.gs).
  */
 const ARCHIVE_DAYS = 45;          // a month and a half
@@ -21,7 +22,7 @@ function lifecycle_() {
   try {
     const A = API_TABS.applications.name, E = API_TABS.events.name;
     const apps = readTab_(A), events = readTab_(E), mails = readTab_('מיילים');
-    const out = { done: 0, afterInterview: 0, followups: 0, archived: 0, back: 0 };
+    const out = { done: 0, afterInterview: 0, followups: 0, archived: 0, back: 0, read: 0 };
     const today = today_();
     const findApp = (company, role) => {
       const same = apps.filter((a) => slug_(a.company) === slug_(company) && a.status !== 'נדחה');
@@ -87,9 +88,29 @@ function lifecycle_() {
       props.setProperty('archived_' + app.id, today);
       note(app, 'התקדמות', 'הועבר לארכיון: חודש וחצי בלי תשובה מאז ' + lcShort_(life)); out.archived++;
     });
+    // 5) the mail state in the events tab follows Gmail (a few threads per run, the newest first)
+    try { out.read = refreshMailState_(events, E); } catch (e) { console.warn('lifecycle: mail state', e); }
     console.log('lifecycle', JSON.stringify(out));
     return out;
   } finally { lock.releaseLock(); }
+}
+
+const UNREAD_STATE = 'לא נקרא — כדאי להיכנס', MAX_THREADS_PER_RUN = 40;
+function refreshMailState_(events, E) {
+  const todo = events.filter((e) => e.mail_state === UNREAD_STATE && e.thread_id).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const unread = {}; let n = 0;
+  todo.forEach((e) => {
+    const t = String(e.thread_id);
+    if (!(t in unread)) {
+      if (Object.keys(unread).length >= MAX_THREADS_PER_RUN) return;
+      let th; try { th = GmailApp.getThreadById(t); } catch (x) { unread[t] = true; return; }   // Gmail failed: leave it as it is
+      unread[t] = th ? th.isUnread() : false;   // a thread that is gone counts as read
+    }
+    if (unread[t]) return;
+    const state = /^true$/i.test(String(e.action)) ? 'נקרא — מחכה לתגובה שלך' : 'נקרא';
+    updateRow_(E, e.id, { mail_state: state }); e.mail_state = state; n++;
+  });
+  return n;
 }
 
 // completed tasks in the job-search list that this script made, each handled once

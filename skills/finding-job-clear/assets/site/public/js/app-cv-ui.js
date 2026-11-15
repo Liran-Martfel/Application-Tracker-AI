@@ -17,7 +17,7 @@
   let cur = null;   // { res, lang, company, cvText }
   const nameFor = (lang) => (lang === 'he' ? ME.name : ME.name_en) || ME.name_en || ME.name;
   const docBlocks = () => F.blocks(cur.res.cv, { lang: cur.lang, name: nameFor(cur.lang), contact: contactOf(cur.cvText) });
-  const fname = (ext) => F.fileName(ME.name_en || ME.name, cur.company, cur.lang, ext);
+  const fname = (ext) => F.fileName(nameFor(cur.lang), cur.lang, ext);
 
   go.addEventListener('click', async () => {
     if (go.disabled) return;
@@ -64,12 +64,12 @@
     if (res.missing.length) kids.push(el('p', { class: 'jt-note', dir: 'auto', text: 'דרישות במשרה שלא מופיעות בקורות החיים (לא נוספו לקובץ): ' + res.missing.join(', ') }));
     kids.push(list('ביטויים בקורות החיים המקוריים שנשמעים כמו AI (כדאי לתקן בגיליון)', res.origFlags.map((f) => `${f.text.slice(0, 140)}  ← ${f.msgs.join('; ')}`)));
     if (!res.fits) kids.push(el('p', { class: 'jt-note', text: 'לתשומת לב: יכול להיות שהקובץ יוצא קצת יותר מעמוד אחד.' }));
-    const pdf = el('button', { type: 'button', class: 'jt-primary', text: 'הורדה כ-PDF' });
-    const word = el('button', { type: 'button', class: 'jt-secondary', text: 'הורדה כ-Word' });
-    const note = el('p', { class: 'jt-note', role: 'status', text: 'PDF: נפתח חלון ההדפסה. ביעד בוחרים "שמירה כ-PDF" (Save as PDF) ושומרים. הטקסט נשאר טקסט, אז מערכות סינון קורות חיים (ATS) קוראות אותו.' });
+    const word = el('button', { type: 'button', class: 'jt-primary', text: 'הורדה כ-Word (DOCX)' });
+    const pdf = el('button', { type: 'button', class: 'jt-secondary', text: 'הורדה כ-PDF' });
+    const note = el('p', { class: 'jt-note', role: 'status', text: 'Word הוא הקובץ המומלץ לשליחה (בישראל לרוב עדיף). PDF: נפתח חלון ההדפסה, ביעד בוחרים "שמירה כ-PDF" (Save as PDF). בשני הקבצים הטקסט נשאר טקסט, אז מערכות סינון קורות חיים (ATS) קוראות אותו.' });
     pdf.addEventListener('click', () => printPdf(note));
     word.addEventListener('click', () => downloadDocx(note));
-    kids.push(el('div', { class: 'jt-cv-actions' }, pdf, word), note);
+    kids.push(el('div', { class: 'jt-cv-actions' }, word, pdf), note);
     box.replaceChildren(...kids.filter(Boolean));
     box.hidden = false;
   }

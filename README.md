@@ -13,7 +13,9 @@
 - **אתר אישי למגייסים** (אופציונלי, חינמי): קרוסלת פרויקטים וצ׳אט AI שעונה בשמכם. האזור הפרטי כולל:
   - דשבורד שמתרענן לבד
   - קובץ קורות חיים מותאם לכל משרה, ב-PDF וב-Word
-- **ניקה:** עוזרת אחת בטלגרם ובדשבורד, עם אותה שיחה בשני המקומות. אפשר לשאול אותה מה מחכה לכם, לדווח לה על שינוי, לבקש תזכורת או לתרגל איתה ראיון. היא מבינה גם הודעות קוליות, ושולחת התראה מיידית כשמגיעה הזמנה לראיון. היא לא משנה כלום בלי אישור בכפתור.
+- **דשבורד שמתאים למציאות:** סכום אחד מדויק עם פירוט (פתוחות, נדחו, בארכיון), כפתור "עדכון עכשיו", כפתורי "עניתי" ו"לא רלוונטי" על כל תשובה, הגשה נפרדת לכל משרה גם כשכמה משרות במייל אחד, פולואפ רק עם מייל ישיר אחרי 10 ימים, וארכיון עם סיבה. אם יש תקלה בשרת, מוצג עמוד שיפוצים רגוע.
+- **קורות חיים למשרה:** שכתוב אמיתי של הניסוח, בלי להמציא עובדות, עמוד אחד, וקובץ Word. אפשר להוסיף כללים משלכם.
+- **ניקה:** עוזרת אחת בטלגרם ובדשבורד, עם אותה שיחה בשני המקומות. אפשר לשאול אותה מה מחכה לכם, לדווח לה על שינוי, לבקש תזכורת או לתרגל איתה ראיון. היא מבינה גם הודעות קוליות, ושולחת התראה מיידית כשמגיעה הזמנה לראיון. היא לא משנה כלום בלי אישור בכפתור. [החוקים שלה](skills/finding-job-clear/references/assistant-rules.he.md).
 
 ## מה צריך לפני שמתחילים
 - חשבון Claude (מומלץ מנוי בתשלום) ו-**Claude Code** (אפליקציית Desktop או התוסף ל-VS Code): claude.ai/download
@@ -65,7 +67,9 @@ A job-search system that Claude installs and updates, but that **runs without Cl
 - An optional free **personal recruiter site:** a project carousel and an AI chat that answers in your voice. The private area includes:
   - a dashboard that refreshes by itself;
   - a CV file tailored to each job, in PDF and Word.
-- **Nika:** one assistant on Telegram and in the dashboard, with the same conversation in both places. You can ask her what is waiting for you, tell her about a change, ask for a reminder or practice an interview. She understands voice messages and alerts you instantly when an interview invite arrives. Nothing changes until you press a button.
+- **A dashboard that matches reality:** one exact total with the open / rejected / archived breakdown, an "update now" button, "answered" and "not relevant" buttons on every reply, a separate application per job even when several share one mail, follow-ups only with a direct email after 10 days, and an archive with a reason. A calm maintenance page shows when the server has a problem.
+- **A CV per job:** a real rewrite of the wording, no invented facts, one page, a Word file. Your own CV rules can be added.
+- **Nika:** one assistant on Telegram and in the dashboard, with the same conversation in both places. You can ask her what is waiting for you, tell her about a change, ask for a reminder or practice an interview. She understands voice messages and alerts you instantly when an interview invite arrives. Nothing changes until you press a button. [Her rules](skills/finding-job-clear/references/assistant-rules.md).
 
 ## Before you start
 Claude (a paid plan is recommended) and **Claude Code** (desktop app or VS Code extension, claude.ai/download); **Node.js 20+** (nodejs.org, LTS); the Google account you job-hunt with, and your CV; for Telegram and the site: the Telegram app and a free Cloudflare account.

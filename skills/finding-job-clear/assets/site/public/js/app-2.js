@@ -12,7 +12,9 @@
     if (!IS_PHONE) return url;
     const h = threadHex(url, hex);
     if (!h) return url;
-    const acct = (String(url).match(/authuser=([^&#]+)/) || [])[1] || '{{EMAIL_URLENCODED}}';
+    const rawAcct = (String(url).match(/authuser=([^&#]+)/) || [])[1] || '{{EMAIL}}';
+    let dec = rawAcct; try { dec = decodeURIComponent(rawAcct); } catch (e) { /* keep as is */ }
+    const acct = encodeURIComponent(dec);
     return `https://mail.google.com/mail/mu/mp/?authuser=${acct}#cv/Inbox/${h}`;
   };
   const composeHref = (to) => (IS_IOS ? 'mailto:' + encodeURIComponent(to) : 'https://mail.google.com/mail/?view=cm&fs=1&to=' + encodeURIComponent(to));
@@ -55,7 +57,7 @@
       const later = (a, b) => (a.length === b.length ? a > b : a.length > b.length);
       return events.map((e) => {
         let s = e.mail_state;
-        const fixed = s === 'המטלה בוצעה' || s === 'נשלח ממך';
+        const fixed = s === 'המטלה בוצעה' || s === 'נשלח ממך' || s === 'לא רלוונטי';
         if (!fixed && e.thread_id) {
           // the site's live feed has thread ids and dates only (no message ids), so compare by time there
           const replied = sent.some((m) => m.thread_id === e.thread_id && (e.msg_id && m.msg_id ? later(m.msg_id, e.msg_id) : String(m.date).replace('T', ' ').slice(0, String(e.date).length) > String(e.date)));
@@ -64,7 +66,7 @@
           else if (isUnread) s = 'לא נקרא — כדאי להיכנס';
           else if (s === 'לא נקרא — כדאי להיכנס') s = e.action === true ? 'נקרא — מחכה לתגובה שלך' : 'נקרא';
         }
-        return { id: e.id, mail_state: s, action: s === 'שלחת תגובה' ? false : e.action === true };
+        return { id: e.id, mail_state: s, action: (s === 'שלחת תגובה' || s === 'לא רלוונטי') ? false : e.action === true };
       });
     },
   });
@@ -83,29 +85,54 @@
     },
   });
 
+  // ONE rule for every part (jobState_ in Shared.gs, snapshot() in nika.js): open = not rejected and not archived;
+  // waiting for you = an event still marked action, from the last 30 days, whose application is not closed
+  const isArchived = (a) => a.relevant === false || String(a.relevant).toLowerCase() === 'false';
+  const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const daysAgo = (n) => { const t = new Date(); return ymd(new Date(t.getFullYear(), t.getMonth(), t.getDate() - n)); };
+  const QUIET_DAYS = 30;
+  const day10 = (x) => String(x == null ? '' : x).slice(0, 10);
+  const isDay = (x) => /^\d{4}-\d{2}-\d{2}/.test(String(x == null ? '' : x));
+  window.JT.isArchived = isArchived; window.JT.day10 = day10; window.JT.daysAgo = daysAgo;
+
   dash.calc('kpis', {
     title: 'מדדים מרכזיים',
-    description: 'הגשות פתוחות, שיעור מענה, הגשות השבוע, מיילים שמחכים לתגובה שלך ופולואפים שהגיע זמנם.',
-    inputs: ['applications', 'mail_live'],
-    fn: (applications, mail_live) => {
-      const n = (s) => applications.filter((a) => a.status === s).length;
-      const total = applications.length, waiting = n('הוגש'), in_process = n('בתהליך') + n('ראיון') + n('הצעה');
-      const t = new Date(), ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const today = ymd(t), sunday = ymd(new Date(t.getFullYear(), t.getMonth(), t.getDate() - t.getDay()));
-      const waiting_me = mail_live.filter((m) => m.action === true || m.mail_state === 'לא נקרא — כדאי להיכנס' || m.mail_state === 'נקרא — מחכה לתגובה שלך').length;
-      const followups_due = applications.filter((a) => a.relevant !== false && String(a.relevant).toLowerCase() !== 'false' && ['הוגש', 'בתהליך', 'ראיון'].includes(a.status) && a.followup_after && a.followup_after <= today && !a.followup_draft && !a.followup_sent && /^[^@s]+@[^@s]+.[^@s]+$/.test(String(a.direct_contact || '').trim())).length;
-      return [{ total, active: waiting + in_process, in_process, waiting, rejected: n('נדחה'), week: applications.filter((a) => String(a.applied) >= sunday).length,
-        waiting_me, followups_due, response_pct: total ? Math.round(((total - waiting) / total) * 100) : 0 }];
+    description: 'הגשות פתוחות (לא נדחו ולא בארכיון), כמה מהן שקטות 30+ יום, שיעור מענה, הגשות השבוע, מה מחכה לתגובה שלך ופולואפים שהגיע זמנם.',
+    inputs: ['applications', 'events', 'mail_live'],
+    fn: (applications, events, mail_live) => {
+      const open = applications.filter((a) => a.status !== 'נדחה' && !isArchived(a));
+      const n = (s) => open.filter((a) => a.status === s).length;
+      const total = applications.length, waiting = n('הוגש');
+      // active = an open process updated in the last 21 days whose interview did not already happen (that one is waiting, not active)
+      const day21 = daysAgo(21);
+      const in_process = open.filter((a) => ['בתהליך', 'ראיון', 'הצעה'].includes(a.status) && day10(a.last_update) >= day21 && !/היה ראיון/.test(String(a.next_step || ''))).length;
+      const t = new Date(), today = ymd(t), sunday = ymd(new Date(t.getFullYear(), t.getMonth(), t.getDate() - t.getDay()));
+      const quietLimit = daysAgo(QUIET_DAYS), day30 = daysAgo(30);
+      const quiet = open.filter((a) => a.status === 'הוגש' && String(a.applied || '') < quietLimit && String(a.last_update || a.applied || '') < quietLimit).length;
+      // the same rows the replies table counts as waiting (shared filter, app-4.js)
+      const waiting_me = window.JT.waitingRows ? window.JT.waitingRows(events, mail_live).length : 0;
+      const followups_due = open.filter((a) => ['הוגש', 'בתהליך', 'ראיון'].includes(a.status) && a.followup_after && a.followup_after <= today && String(a.applied || '').slice(0, 10) <= daysAgo(10) && !a.followup_draft && !a.followup_sent && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(a.direct_contact || '').trim())).length;
+      // a job the employer closed before anyone answered is neither an answer nor a "no answer": left out of the rate
+      const base = applications.filter((a) => !(isArchived(a) && a.status === 'הוגש' && /לא רלוונטי|נסגרה|לא אקטואלית/.test(String(a.next_step || '') + ' ' + String(a.note || ''))));
+      const answered = base.filter((a) => a.status !== 'הוגש').length;
+      return [{ total, active: open.length, quiet, in_process, waiting, rejected: applications.filter((a) => a.status === 'נדחה').length, archived: applications.filter(isArchived).length, archived_only: applications.filter((a) => a.status !== 'נדחה' && isArchived(a)).length,
+        week: applications.filter((a) => String(a.applied) >= sunday).length, waiting_me, followups_due, response_pct: base.length ? Math.round((answered / base.length) * 100) : 0 }];
     },
   });
 
   dash.calc('by_status', {
     title: 'הגשות לפי סטטוס',
-    description: 'מספר ההגשות בכל סטטוס.',
+    description: 'מספר ההגשות בכל סטטוס. הגשות בארכיון (חודש וחצי בלי תשובה, או משרה שנסגרה) נספרות בנפרד.',
     inputs: ['applications'],
     fn: (applications) => {
       const order = ['הוגש', 'בתהליך', 'ראיון', 'הצעה', 'נדחה'];
-      return order.map((status) => ({ status, n: applications.filter((a) => a.status === status).length }));
+      const live = applications.filter((a) => a.status === 'נדחה' || !isArchived(a));
+      const rows = order.map((status) => ({ status, n: live.filter((a) => a.status === status).length }));
+      const other = live.filter((a) => !order.includes(a.status)).length;   // so the bars always add up to the same total as the KPI
+      if (other) rows.push({ status: 'ללא סטטוס', n: other });
+      const arch = applications.filter((a) => a.status !== 'נדחה' && isArchived(a)).length;
+      if (arch) rows.push({ status: 'ארכיון', n: arch });
+      return rows;
     },
   });
 
@@ -193,7 +220,9 @@
     inputs: ['applications'],
     fn: (applications) => {
       const days = applications.filter((a) => a.status !== 'הוגש' && a.applied && a.last_update)
-        .map((a) => (new Date(a.last_update + 'T00:00:00Z') - new Date(a.applied + 'T00:00:00Z')) / 86400000);
+        
+        .filter((a) => isDay(a.applied) && isDay(a.last_update))
+        .map((a) => (new Date(day10(a.last_update) + 'T00:00:00Z') - new Date(day10(a.applied) + 'T00:00:00Z')) / 86400000).filter((x) => Number.isFinite(x));
       return [{ n: days.length, avg_days: days.length ? Math.round((days.reduce((x, y) => x + y, 0) / days.length) * 10) / 10 : 0 }];
     },
   });
@@ -203,10 +232,11 @@
     description: 'מספר ההגשות בכל שבוע (ראשון עד שבת), כולל שבועות בלי הגשות.',
     inputs: ['applications'],
     fn: (applications) => {
-      const weekOf = (s) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - d.getUTCDay()); return d; };
-      if (!applications.length) return [];
+      const weekOf = (s) => { const d = new Date(day10(s) + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - d.getUTCDay()); return d; };
+      const dated = applications.filter((a) => isDay(a.applied));
+      if (!dated.length) return [];
       const counts = new Map();
-      applications.forEach((a) => { const k = weekOf(a.applied).toISOString().slice(0, 10); counts.set(k, (counts.get(k) || 0) + 1); });
+      dated.forEach((a) => { const k = weekOf(a.applied).toISOString().slice(0, 10); counts.set(k, (counts.get(k) || 0) + 1); });
       const keys = [...counts.keys()].sort();
       const out = [];
       const d = new Date(keys[0] + 'T00:00:00Z');

@@ -125,7 +125,10 @@ when the computer is off and when Claude's usage has run out. **Time:** 30 minut
    user's folder (`my-job-search/apps-script`, `my-job-search/scripts`; site-guide.md step 2 shows the layout) and fills
    every `{{PLACEHOLDER}}` (the table in apps-script-setup.md, section 0). Nothing may be left: search for `{{`.
 2. The user creates the project at script.google.com (**New project**, name "Job Feed"), adds **Services → Google
-   Tasks API**, and sets the time zone (**Project Settings**).
+   Tasks API**, and sets the time zone (**Project Settings**) — the SAME zone as the Google Sheet's own time zone
+   (Sheet: **File → Settings → Time zone**). If they differ, dates in the Sheet shift by a day. The template ships with
+   `Asia/Jerusalem` (`appsscript.json`, `API_TZ` in `Api.gs`, `lcDay_` in `Lifecycle.gs`, and `src/index.js`): for another
+   zone Claude changes them before the first push.
 3. Getting the 10 files in — choose one:
    - **Route A, one command (recommended when Node.js is installed):** apps-script-setup.md section 1A. The user
      turns on the Apps Script API once and signs in to clasp; then `node scripts/gs-sync.mjs setup <SCRIPT_ID>` and
@@ -137,7 +140,7 @@ when the computer is off and when Claude's usage has run out. **Time:** 30 minut
 5. Only if phase 5 is planned: **Deploy → New deployment → Web app** (Execute as: Me, Who has access: Anyone).
    The URL ending in `/exec` is the site's `APPS_SCRIPT_URL`.
 
-**✅ Check:** `setupAll` prints only ✅ (Gemini and Telegram may be ❌ until phases 3–4); run `runFeed` once →
+**✅ Check:** the Sheet's time zone equals the script's (read both together; the script does not test it); `setupAll` prints only ✅ (Gemini and Telegram may be ❌ until phases 3–4); run `runFeed` once →
 **Executions** shows it finished; the Sheet's `סטטוס` tab shows the run time; the "פרופיל" tab has the profile rows.
 **❌ If not:** see the troubleshooting table in apps-script-setup.md (permissions, Tasks service, wrong tab, quota).
 
@@ -166,7 +169,9 @@ found" → the user has not sent the bot a message yet, or the chat id is wrong.
 ## Phase 5 — Personal site (optional)
 **Gets:** a free site on Cloudflare Workers: a public page with projects and an AI chat that answers recruiters in the
 user's voice, and a private area `/app` with the job-search dashboard, a CV file tailored to each job (PDF and Word,
-a copy kept in Drive), interview practice and visitor stats. **Time:** 1–2 hours. **Full guide:** `references/site-guide.md`.
+a copy kept in Drive), interview practice and visitor stats. The dashboard has an "update now" button, reply buttons
+("עניתי" / "לא רלוונטי"), an archive with a reason per application, and a maintenance page (automatic on server errors;
+`MAINTENANCE=1` closes the site on purpose, see site-guide.md). **Time:** 1–2 hours. **Full guide:** `references/site-guide.md`.
 1. Design questionnaire → personality questionnaire (both can be short).
 2. Copy `assets/site/`, `assets/apps-script/` and `assets/scripts/` side by side into one PRIVATE folder or repo
    (site-guide.md step 2 shows the layout), `npm install` in `site/`, fill every `{{…}}`, write the knowledge files,
@@ -190,6 +195,7 @@ interview invite, a rejection, an interview date or a strong job. Every change i
 1. The user sets two site secrets: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (the same bot as phase 4), then OKs a deploy.
 2. Signed in to the site, open Nika's chat in the dashboard → ⚙ settings → press **חיבור הבוט בטלגרם** once.
 3. Fill `ADDRESS_FORMS_HE` (how Nika addresses the user) in the "פרופיל" tab, row `פנייה`.
+The assistant's rules are in `references/assistant-rules.he.md` (short English: `assistant-rules.md`); show them to the user once.
 **✅ Check:** Nika says hello in Telegram; "/status" answers; a voice message is transcribed ("🎙️ שמעתי: …"); the
 dashboard's chat shows the same conversation; after `runFeed`, no error in Executions (Push.gs reached the site).
 **❌ If not:** no hello → press **חיבור הבוט בטלגרם** again in the dashboard; "Gemini isn't answering" → quota, try later or set

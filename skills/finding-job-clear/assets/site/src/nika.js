@@ -184,7 +184,8 @@ export function snapshot(data) {
   // the same rules as the hourly script (jobState_ in Shared.gs) and the dashboard, so every part tells the same story
   const isArchived = (a) => a.relevant === false || String(a.relevant).toLowerCase() === 'false';
   const open = apps.filter((a) => a.status !== 'נדחה' && !isArchived(a));
-  const follow = open.filter((a) => a.followup_after && String(a.followup_after).slice(0, 10) <= today && !a.followup_sent && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(a.direct_contact || '').trim()));
+  const day10 = ilDate(new Date(Date.now() - 10 * 864e5));   // never a follow-up before 10 days since the application
+  const follow = open.filter((a) => a.followup_after && String(a.followup_after).slice(0, 10) <= today && String(a.applied || '').slice(0, 10) <= day10 && !a.followup_sent && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(a.direct_contact || '').trim()));
   const events = (data.events || []).filter(ok).filter((e) => String(e.date) >= day14).sort((a, b) => String(b.date).localeCompare(String(a.date)));
   const day30 = ilDate(new Date(Date.now() - 30 * 864e5));
   const closed = new Set(apps.filter((a) => a.status === 'נדחה' || isArchived(a)).map((a) => String(a.thread_id || '')).filter(Boolean));

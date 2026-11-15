@@ -9,7 +9,7 @@
 //
 // Who announces what on Telegram (one owner for each kind of event):
 //  - here (Nika): a positive answer (interview invite, assignment, offer), a rejection, a new interview date,
-//    a new strong lead. Only rows the hourly script made from a mail ("mail-…"), never the owner's own updates.
+//    a new strong lead, a new application the hourly script recorded from Gmail (a confirmation, or a mail you sent). Only rows the hourly script made from a mail ("mail-…"), never the owner's own updates.
 //  - Apps Script: site activity (CV downloads, contact clicks), the watchdog, the morning / evening / weekly messages.
 //    Its calendar popups for the same mails stay (they are not Telegram). See apps-script/Push.gs.
 import { nikaBot, say, keepData, BLOCKED } from './nika.js';
@@ -34,6 +34,7 @@ const TEMPLATES = {
   date: '📅 *מועד לראיון:*',
   dateUnder: '   📅 המועד:',
   rejected: '❌ *דחייה:*',
+  applied: '📨 *נרשמה הגשה:*',
   leads: '🎯 *משרות חדשות שכדאי להגיש:*',
   moreLeads: (n) => `ועוד ${n} בדשבורד`,
   answerSoon: 'כדאי לענות להם בהקדם 💪',
@@ -50,6 +51,7 @@ export function alertsFrom(data, now = Date.now()) {
   (data.events || []).filter(ok).filter((e) => /^mail-/.test(String(e.id)) && String(e.date).slice(0, 10) >= since).forEach((e) => {
     const role = roleOf(e.role), same = slug(e.company) + '|' + (role ? slug(role) : String(e.thread_id || e.id));
     if (e.kind === 'דחייה') add({ key: 'rej:' + same, group: 'rejected', company: e.company, role });
+    else if (e.kind === 'הגשה') add({ key: 'app:' + same, group: 'applied', company: e.company, role });
     else if (TEMPLATES[e.kind] && /^true$/i.test(String(e.action))) add({ key: 'pos:' + e.kind + ':' + same, group: 'positive', kind: e.kind, company: e.company, role });
   });
   // interview dates found in the mails (Apps Script sends them with the data)
@@ -80,6 +82,7 @@ export function messageFor(items, origin = '') {
   });
   dates.forEach((d) => { gap(); lines.push(`${TEMPLATES.date} ${who(d.company, d.role)} · ${whenText(d.at, d.timed)}`); });
   items.filter((i) => i.group === 'rejected').forEach((i) => { gap(); lines.push(`${TEMPLATES.rejected} ${who(i.company, i.role)}`); });
+  items.filter((i) => i.group === 'applied').forEach((i) => { gap(); lines.push(`${TEMPLATES.applied} ${who(i.company, i.role)}`); });
   const leads = items.filter((i) => i.group === 'lead').sort((a, b) => b.score - a.score);
   if (leads.length) {
     if (lines.length > 2) lines.push('');
@@ -99,9 +102,10 @@ export async function pushAlerts(env, data) {
   const b = nikaBot(env);
   const fresh = new Set(await b.claimAlerts(items.map((i) => i.key)));
   const send = items.filter((i) => fresh.has(i.key));
+  console.log('push alerts', JSON.stringify({ items: items.length, fresh: send.map((i) => i.key) }));   // no names beyond the keys
   if (!send.length) return 0;
   const r = await say(env, messageFor(send, await b.origin()));
-  if (!r || !r.ok) { await b.unclaimAlerts(send.map((i) => i.key)); return 0; }   // try again with the next fresh read
+  if (!r || !r.ok) { console.error('push alerts: telegram', r && r.description); await b.unclaimAlerts(send.map((i) => i.key)); return 0; }   // try again with the next fresh read
   return send.length;
 }
 
@@ -194,11 +198,15 @@ export async function pushRoute(req, env, ctx, d) {
   const token = String(env.PUSH_TOKEN || '').trim() || (api ? await d.hmac(api, 'push') : '');
   if (!token || !env.APPS_SCRIPT_URL || !d.safeEqual((req.headers.get('X-Push-Token') || '').trim(), token)) return d.bad('unauthorized', 401);
   const origin = new URL(req.url).origin;
-  ctx.waitUntil((async () => {
+  // done INSIDE the request, not in waitUntil: reading the data from Apps Script can take longer than the 30 seconds
+  // waitUntil gets after the response, and then the alerts were cancelled before they went out (15.11). Apps Script
+  // waits for the answer (UrlFetch allows a minute) and nothing on its side depends on how fast it comes.
+  try {
     if (env.BOT) await nikaBot(env).noteOrigin(origin);
     await d.invalidateData();
-    const data = await d.appsData(env, ctx, true);   // → afterFresh: the version and the alerts
-    await keepData(env, data);                        // Nika answers from the new data at once
-  })().catch((e) => console.error('push', String(e.message || e))));
+    const data = await d.appsData(env, null, true);   // null: no waitUntil, the steps below run here
+    await afterFresh(env, data);                       // the version and Nika's alerts
+    await keepData(env, data);                         // Nika answers from the new data at once
+  } catch (e) { console.error('push', String(e.message || e)); }
   return d.json({ ok: true }, 202);
 }

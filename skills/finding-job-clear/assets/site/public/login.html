@@ -20,7 +20,7 @@ body::before { content:''; position:fixed; inset:0; z-index:0; pointer-events:no
 @keyframes rise { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: none } }
 .ico { width: 52px; height: 52px; border-radius: 14px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); margin: 0 auto 12px; }
 h1 { margin: 0; text-align: center; font: 700 1.6rem/1.2 var(--font); background: linear-gradient(90deg, var(--navy-deep), var(--accent), var(--gold-ink)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-p { margin: 6px 0 18px; text-align: center; color: var(--text-muted); font-size: .95rem; }
+p { margin: 6px 0 18px; text-align: center; color: var(--text-muted); font-size: 1rem; }
 label { display: block; font-weight: 600; font-size: .9rem; margin-bottom: 6px; }
 input { width: 100%; min-height: 48px; padding: 0 14px; border-radius: var(--radius-md); border: 1px solid #8a8f98; background: var(--bg-2); color: var(--navy); font: 400 1rem var(--font); direction: ltr; }
 button { width: 100%; min-height: 48px; margin-top: 14px; border: 0; border-radius: var(--radius-md); color: #fff; font: 600 1rem var(--font-he); cursor: pointer;
@@ -30,7 +30,9 @@ button:active { transform: scale(.97); } button:disabled { opacity: .6; }
 .err { margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-md); background: rgba(162,58,67,.12); color: var(--navy); font-size: .9rem; }
 .remember { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-weight: 500; font-size: .92rem; cursor: pointer; }
 .remember input { width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: var(--accent); }
-.back { display: block; margin-top: 14px; text-align: center; color: var(--text-muted); font-size: .9rem; text-decoration: none; }
+.back { display: block; margin-top: 8px; padding: 12px 0; text-align: center; color: var(--text-muted); font-size: 1rem; text-decoration: none; }
+label, .err { font-size: 1rem; }
+.err.maint { background: rgba(165,105,75,.13); border: 1px solid rgba(165,105,75,.35); }
 @media (prefers-reduced-motion: reduce) { .card { animation: none } button:active { transform: none } }
 @media (prefers-reduced-transparency: reduce) { .card { background: var(--bg-2); backdrop-filter: none; -webkit-backdrop-filter: none } }
 </style>

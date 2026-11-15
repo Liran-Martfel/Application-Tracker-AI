@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light">
+<title>האתר בשיפוצים קצרים | Back soon</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+  :root { --bg: #eceae8; --slate: #2b3445; --copper: #a5694b; --muted: #5d6676; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--bg); color: var(--slate);
+    font-family: "Assistant", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+    line-height: 1.6; display: flex; align-items: center; justify-content: center;
+    min-height: 100vh; padding: 24px 16px; text-align: center;
+  }
+  main { width: 100%; max-width: 460px; }
+  .mark { width: 56px; height: 56px; margin: 0 auto 22px; color: var(--copper); }
+  h1 { font-size: 1.7rem; line-height: 1.3; margin: 0 0 8px; font-weight: 700; }
+  p { margin: 0; }
+  .en { margin-top: 22px; padding-top: 22px; border-top: 1px solid rgba(43, 52, 69, .15); direction: ltr; }
+  .en h2 { font-size: 1.2rem; margin: 0 0 6px; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 1rem; }
+  .links { margin-top: 28px; display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  a { color: var(--copper); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+  a:hover { color: var(--slate); }
+  a:focus-visible { outline: 3px solid var(--copper); outline-offset: 3px; border-radius: 4px; }
+  @media (max-width: 420px) { h1 { font-size: 1.45rem; } }
+</style>
+</head>
+<body>
+<main role="main">
+  <svg class="mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3.5 17.5a1.8 1.8 0 0 0 2.5 2.5l5.8-5.8a4 4 0 0 0 5.4-5.4l-2.4 2.4-2.1-.5-.5-2.1z"/></svg>
+  <h1>האתר בשיפוצים קצרים, נחזור בקרוב</h1>
+  <p class="sub">אני משפר כמה דברים בצד השני, ואחזור מהר. אפשר לנסות שוב בעוד כמה דקות.</p>
+  <div class="en" lang="en">
+    <h2>We're doing a short update, back soon</h2>
+    <p class="sub">I'm improving a few things behind the scenes. Please try again in a few minutes.</p>
+  </div>
+  <div class="links">
+    <a href="{{GITHUB_URL}}" target="_blank" rel="noopener">GitHub</a>
+    <a href="mailto:{{EMAIL}}">{{EMAIL}}</a>
+  </div>
+</main>
+</body>
+</html>

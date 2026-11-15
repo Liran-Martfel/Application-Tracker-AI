@@ -4,11 +4,12 @@
     const tbody = table.querySelector('tbody');
     const search = document.querySelector('.jt-app-search');
     const chips = document.querySelector('.jt-app-chips');
+    const allCount = document.querySelector('.jt-all-count');
     let filter = 'הכל', sortKey = 'last_update', sortDir = -1;
 
     const cell = (tr, text, cls) => { const td = document.createElement('td'); if (cls) td.className = cls; td.textContent = text; tr.appendChild(td); return td; };
     const isArchived = (r) => r.relevant === false || String(r.relevant).toLowerCase() === 'false';
-    const STATE_CLASS = { 'לא נקרא — כדאי להיכנס': 'jt-ms-unread', 'נקרא — מחכה לתגובה שלך': 'jt-ms-wait', 'נקרא': 'jt-ms-read', 'שלחת תגובה': 'jt-ms-replied', 'המטלה בוצעה': 'jt-ms-done', 'נשלח ממך': 'jt-ms-sent' };
+    const STATE_CLASS = { 'לא נקרא — כדאי להיכנס': 'jt-ms-unread', 'נקרא — מחכה לתגובה שלך': 'jt-ms-wait', 'נקרא': 'jt-ms-read', 'שלחת תגובה': 'jt-ms-replied', 'המטלה בוצעה': 'jt-ms-done', 'לא רלוונטי': 'jt-ms-done', 'נשלח ממך': 'jt-ms-sent' };
     const stateCell = (tr, state) => {
       const td = document.createElement('td');
       if (state) { const p = document.createElement('span'); p.className = 'jt-pill ' + (STATE_CLASS[state] || 'jt-ms-read'); p.textContent = state; td.appendChild(p); }
@@ -56,10 +57,11 @@
         tr.appendChild(td); tbody.appendChild(tr); return;
       }
       const all = d.data || [];
+      if (allCount) allCount.textContent = '(' + all.length + ')';   // every application: the same N as the KPI total
       drawChips(all);
       const q = search.value.trim().toLowerCase();
       const rows = all
-        .filter((r) => (filter === 'ארכיון' ? isArchived(r) : !isArchived(r) && (filter === 'הכל' || r.status === filter)))
+        .filter((r) => (filter === 'הכל' ? true : filter === 'ארכיון' ? isArchived(r) : !isArchived(r) && r.status === filter))
         .filter((r) => !q || `${r.company} ${r.role} ${r.job_id} ${r.channel} ${r.note}`.toLowerCase().includes(q))
         .sort((a, b) => {
           if (sortKey === 'status') return sortDir * (STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status));
@@ -97,6 +99,7 @@
     const fu = document.querySelector('.jt-followups');
     const fuBody = fu.querySelector('tbody');
     const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+    const FOLLOWUP_MIN_DAYS = 10;   // no follow-up before 10 days since the application (also in nika.js, Shared.gs, Prep.gs, app-2.js)
     const fuMade = {};            // id -> viewUrl of a draft made in this session
     // a follow-up already sent from Gmail: same thread, or mail to the contact (or their company domain) after applying
     const fuSent = (r) => {
@@ -164,7 +167,10 @@
       const today = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
       const open = (r) => r.status === 'הוגש' || r.status === 'בתהליך' || r.status === 'ראיון';
       // the same rule as Nika and the morning brief: a follow-up only where there is a direct email to write to
-      const rows = (d.data || []).filter((r) => !isArchived(r) && open(r) && EMAIL_RE.test(String(r.direct_contact || '').trim()) && ((r.followup_after && r.followup_after <= today) || !r.followup_sent))
+      // and only from 10 days after the application, when its follow-up date came ({{FIRST_NAME_EN}}'s rule)
+      const day10 = (() => { const x = new Date(t.getFullYear(), t.getMonth(), t.getDate() - FOLLOWUP_MIN_DAYS); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; })();
+      const rows = (d.data || []).filter((r) => !isArchived(r) && open(r) && EMAIL_RE.test(String(r.direct_contact || '').trim()) && !r.followup_sent
+        && String(r.applied || '').slice(0, 10) <= day10 && (!r.followup_after || String(r.followup_after).slice(0, 10) <= today))
         .sort((a, b) => (b.followup_draft ? 2 : EMAIL_RE.test(b.direct_contact || '') ? 1 : 0) - (a.followup_draft ? 2 : EMAIL_RE.test(a.direct_contact || '') ? 1 : 0) || String(a.followup_after || '9').localeCompare(String(b.followup_after || '9')));
       if (!rows.length) { const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 5; td.className = 'jt-empty'; td.textContent = 'אין כרגע הגשות שמחכות לפולואפ או לפנייה ישירה'; tr.appendChild(td); fuBody.appendChild(tr); return; }
       rows.forEach((r) => {
@@ -188,17 +194,25 @@
     const leadsBody = leads.querySelector('tbody');
     const leadChips = document.querySelector('.jt-lead-chips');
     const FIT_ORDER = ['מתאים מאוד', 'מתאים', 'אולי'];
+    // target roles by priority (same order as the 'תפקידי יעד' profile row); "A / B" = same rank
+    const TARGET_ROLES = ['AI Solutions Engineer', 'AI Application Developer', 'Solutions Architect / Solutions Engineer', 'Integration Engineer', 'AI Product Manager'];
+    const roleRank = (role) => {
+      const t = String(role || '').toLowerCase();
+      const i = TARGET_ROLES.findIndex((x) => x.split('/').some((alt) => alt.trim().toLowerCase().split(/\s+/).every((w) => t.includes(w))));
+      return i < 0 ? TARGET_ROLES.length : i;
+    };
+    const leadScore = (r) => { const m = String(r.why || '').match(/^\s*(\d{1,3})\s*·/); return m ? +m[1] : 0; };
     const FIT_CLASS = { 'מתאים מאוד': 'jt-st-offer', 'מתאים': 'jt-st-process', 'אולי': 'jt-st-submitted' };
     let leadFilter = 'הכל';
     const drawLeads = () => {
       const d = dash.data('job_leads');
       leadsBody.replaceChildren();
       if (d.status !== 'ok') {
-        const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 7;
+        const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 8;
         if (d.status === 'error') { const f = document.createElement('div'); f.className = 'jt-fail'; f.textContent = 'הטעינה נכשלה'; td.appendChild(f); } else td.className = 'dash-skeleton';
         tr.appendChild(td); leadsBody.appendChild(tr); return;
       }
-      const all = d.data || [];
+      const all = (d.data || []).filter((r) => r.status !== 'לא רלוונטי' && r.fit !== 'לא מתאים');
       leadChips.replaceChildren();
       ['הכל', ...FIT_ORDER.filter((f) => all.some((r) => r.fit === f))].forEach((f) => {
         const b = document.createElement('button'); b.type = 'button'; b.className = 'jt-chip';
@@ -208,7 +222,7 @@
         leadChips.appendChild(b);
       });
       const rows = all.filter((r) => leadFilter === 'הכל' || r.fit === leadFilter)
-        .sort((a, b) => (a.status === 'פתוחה' ? 0 : 1) - (b.status === 'פתוחה' ? 0 : 1) || FIT_ORDER.indexOf(a.fit) - FIT_ORDER.indexOf(b.fit) || String(b.seen).localeCompare(String(a.seen)));
+        .sort((a, b) => (a.status === 'פתוחה' ? 0 : 1) - (b.status === 'פתוחה' ? 0 : 1) || FIT_ORDER.indexOf(a.fit) - FIT_ORDER.indexOf(b.fit) || roleRank(a.role) - roleRank(b.role) || leadScore(b) - leadScore(a) || String(b.seen).localeCompare(String(a.seen)));
       if (!rows.length) { const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 7; td.className = 'jt-empty'; td.textContent = 'אין כרגע משרות חדשות שמתאימות'; tr.appendChild(td); leadsBody.appendChild(tr); return; }
       rows.forEach((r) => {
         const tr = document.createElement('tr'); tr.dataset.key = r.id;
@@ -226,7 +240,7 @@
         cell(tr, r.status, 'jt-hide-sm ' + (r.status === 'פתוחה' ? 'jt-k-progress' : 'jt-muted'));
         const ta = document.createElement('td'); const ab = document.createElement('button'); ab.type = 'button'; ab.className = 'jt-apply'; ab.textContent = 'הגש';
         ab.setAttribute('aria-label', `הגשת קורות חיים ל-${r.company}, ${r.role}`);
-        ab.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); if (window.JT.apply) window.JT.apply('l:' + r.id); }); ta.appendChild(ab); tr.prepend(ta);
+        ab.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); window.JT.applyLead(r); }); ta.appendChild(ab); tr.prepend(ta);
         leadsBody.appendChild(tr);
       });
     };
@@ -236,7 +250,7 @@
     const repBody = rep.querySelector('tbody');
     const repChips = document.querySelector('.jt-rep-chips');
     const repSearch = document.querySelector('.jt-rep-search');
-    const STATE_ORDER = ['לא נקרא — כדאי להיכנס', 'נקרא — מחכה לתגובה שלך', 'המטלה בוצעה', 'שלחת תגובה', 'נקרא', 'נשלח ממך'];
+    const STATE_ORDER = ['לא נקרא — כדאי להיכנס', 'נקרא — מחכה לתגובה שלך', 'המטלה בוצעה', 'שלחת תגובה', 'לא רלוונטי', 'נקרא', 'נשלח ממך'];
     let repFilter = 'לא נקרא — כדאי להיכנס', repSort = 'mail_state', repDir = 1, repTouched = false;
     const norm = (x) => String(x || '').toLowerCase().replace(/\(.*?\)/g, '').replace(/[^a-z0-9\u0590-\u05ff]+/g, ' ').trim();
     const channelOf = () => {
@@ -263,7 +277,7 @@
     // conversations of applications the hourly script archived (45 days with no news) go to the archive too
     const archivedKeys = () => {
       const a = dash.data('applications'), keys = new Set();
-      if (a.status === 'ok') (a.data || []).filter(isArchived).forEach((r) => { if (r.thread_id) keys.add(String(r.thread_id)); keys.add('co:' + norm(r.company) + '|' + norm(r.role)); });
+      if (a.status === 'ok') (a.data || []).filter((r) => isArchived(r) || r.status === 'נדחה').forEach((r) => { if (r.thread_id) keys.add(String(r.thread_id)); keys.add('co:' + norm(r.company) + '|' + norm(r.role)); });
       return keys;
     };
     const archiveSplit = (rows) => {
@@ -273,7 +287,12 @@
       groups.forEach((g, k) => {
         const mine = (r) => r.mail_state === 'נשלח ממך';
         const neg = g.filter((r) => !mine(r) && isNotFit(r));
-        const hit = quiet.has(k) || neg.some((n) => {
+        // a rejected application (status 'נדחה' by thread or company+role, or a rejection mail as the last mail) always goes to the archive
+        const sorted = g.filter((r) => !mine(r) || r.kind === 'דחייה').sort((x, y) => (after(x, y) ? 1 : after(y, x) ? -1 : 0));
+        const lastRow = sorted[sorted.length - 1];
+        const rejected = g.some((r) => (r.thread_id && quiet.has(String(r.thread_id))) || quiet.has('co:' + norm(r.company) + '|' + norm(r.role))) || !!(lastRow && lastRow.kind === 'דחייה');
+        const declined = g.some((r) => r.mail_state === 'לא רלוונטי');   // he marked it "לא רלוונטי" himself
+        const hit = quiet.has(k) || rejected || declined || neg.some((n) => {
           const answered = n.mail_state === 'שלחת תגובה' || g.some((m) => mine(m) && after(m, n));
           const reopened = g.some((m) => !mine(m) && !isNotFit(m) && m.kind !== 'הגשה' && after(m, n)); // אם אחרי זה הגיעה התקדמות — לא בארכיון
           return answered && !reopened;
@@ -282,10 +301,38 @@
       });
       return { ids: out, threads };
     };
+    // ONE definition of "waiting for you", used by the replies table, the top line and the KPI (app-2.js kpis)
+    const NOT_WAITING = ['נשלח ממך', 'לא רלוונטי', 'שלחת תגובה', 'המטלה בוצעה'];
+    const isAction = (r) => r.action === true || /^true$/i.test(String(r.action));
+    const isOwn = (r) => /^(life|site)-/.test(String(r.id));
+    window.JT.waitingRows = (events, liveRows) => {
+      const map = new Map((liveRows || []).map((m) => [m.id, m]));
+      const rows = (events || []).map((r) => (map.has(r.id) ? { ...r, mail_state: map.get(r.id).mail_state, action: map.get(r.id).action } : r));
+      const split = archiveSplit(rows), day30 = window.JT.daysAgo(30);
+      return rows.filter((r) => !split.ids.has(r.id) && !isOwn(r) && !NOT_WAITING.includes(r.mail_state) && isAction(r) && window.JT.day10(r.date) >= day30);
+    };
     const arch = document.querySelector('.jt-arch'), archBody = arch.querySelector('tbody'), archCount = document.querySelector('.jt-arch-count');
     const drawArchive = (rows) => {
+      const allRows = rows;
       archBody.replaceChildren();
-      const n = new Set(rows.map((r) => r.thread_id || r.company)).size;
+      // one row per conversation: its last mail; never the system's own notes or progress rows made by status updates
+      const lastOf = new Map();
+      rows.filter((r) => !isOwn(r) && r.kind !== 'התקדמות').forEach((r) => {
+        const k = r.thread_id || ('co:' + norm(r.company) + '|' + norm(r.role)), p = lastOf.get(k);
+        if (!p || after(r, p)) lastOf.set(k, r);
+      });
+      const declinedKeys = new Set(allRows.filter((r) => r.mail_state === 'לא רלוונטי').map((r) => r.thread_id || ('co:' + norm(r.company) + '|' + norm(r.role))));
+      rows = [...lastOf.values()];
+      const apps = (dash.data('applications').data) || [];
+      const reasonOf = (r) => {
+        const a = apps.find((x) => (r.thread_id && String(x.thread_id) === String(r.thread_id)) || (norm(x.company) === norm(r.company) && norm(x.role) === norm(r.role)));
+        if (a && a.status === 'נדחה') return 'נדחה';
+        if (declinedKeys.has(r.thread_id || ('co:' + norm(r.company) + '|' + norm(r.role)))) return 'סימנת: לא רלוונטי';
+        const ns = String((a && a.next_step) || '').trim();
+        if (ns) return /^בארכיון/.test(ns) ? ns : 'בארכיון: ' + ns;
+        return isNotFit(r) ? 'נדחה' : 'בארכיון';
+      };
+      const n = rows.length;
       archCount.textContent = n ? (n === 1 ? '(שיחה אחת)' : '(' + n + ' שיחות)') : '';
       if (!rows.length) { const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 6; td.className = 'jt-empty'; td.textContent = 'עוד אין שיחות בארכיון'; tr.appendChild(td); archBody.appendChild(tr); return; }
       rows.slice().sort((a, b) => String(b.date).localeCompare(String(a.date))).forEach((r) => {
@@ -294,7 +341,8 @@
         cell(tr, r.company, 'jt-company');
         cell(tr, r.role, 'jt-hide-sm jt-role');
         cell(tr, r.kind, r.kind === 'דחייה' ? 'jt-k-reject' : '');
-        linkCell(tr, r.text, r.link, r.thread_id);
+        const lc = linkCell(tr, r.text, r.link, r.thread_id);
+        const why = document.createElement('div'); why.className = 'jt-note jt-arch-why'; why.textContent = reasonOf(r); lc.appendChild(why);
         stateCell(tr, r.mail_state);
         archBody.appendChild(tr);
       });
@@ -314,7 +362,9 @@
       const split = archiveSplit(everything);
       window.JT.archivedThreads = split.threads;
       drawArchive(everything.filter((r) => split.ids.has(r.id)));
-      const all = everything.filter((r) => !split.ids.has(r.id));
+      // "replies and approaches you received": mails that came in only — not the system's own notes ("life-"/"site-"
+      // rows dated the day they were written) and not mails you sent
+      const all = everything.filter((r) => !split.ids.has(r.id) && !/^(life|site)-/.test(String(r.id)) && r.mail_state !== 'נשלח ממך');
       const counts = new Map();
       all.forEach((r) => counts.set(r.mail_state, (counts.get(r.mail_state) || 0) + 1));
       if (!repTouched && !counts.get(repFilter)) repFilter = 'הכל';
@@ -337,7 +387,7 @@
           return repDir * String(a[repSort] || '').localeCompare(String(b[repSort] || ''), 'he') || String(b.date).localeCompare(String(a.date));
         });
       if (!rows.length) {
-        const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 7; td.className = 'jt-empty'; td.textContent = 'אין מיילים במצב הזה'; tr.appendChild(td); repBody.appendChild(tr); return;
+        const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 8; td.className = 'jt-empty'; td.textContent = 'אין מיילים במצב הזה'; tr.appendChild(td); repBody.appendChild(tr); return;
       }
       rows.forEach((r) => {
         const tr = document.createElement('tr'); tr.dataset.key = r.id;
@@ -349,6 +399,18 @@
         linkCell(tr, r.text, r.link, r.thread_id);
         stateCell(tr, r.mail_state);
         cell(tr, r.channel, 'jt-channel');
+        const act = document.createElement('td'); act.className = 'jt-rep-acts';
+        ['עניתי', 'לא רלוונטי'].forEach((label) => {
+          const b = document.createElement('button'); b.type = 'button'; b.className = 'jt-rep-btn'; b.textContent = label;
+          b.dataset.state = label; b.setAttribute('aria-label', label + ': ' + r.company);
+          b.addEventListener('click', async () => {
+            act.querySelectorAll('button').forEach((x) => { x.disabled = true; });
+            try { await window.SITE.action({ action: 'set_event_state', id: r.id, state: label }); await dash.refresh(); }
+            catch (e) { act.querySelectorAll('button').forEach((x) => { x.disabled = false; }); b.textContent = 'נכשל, לנסות שוב'; }
+          });
+          act.appendChild(b);
+        });
+        tr.appendChild(act);
         repBody.appendChild(tr);
       });
     };

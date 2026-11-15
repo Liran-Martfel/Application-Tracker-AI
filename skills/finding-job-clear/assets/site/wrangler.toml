@@ -5,7 +5,8 @@ compatibility_date = "2026-10-01"
 [assets]
 directory = "./public"
 binding = "ASSETS"
-run_worker_first = ["/app*", "/api/*", "/login*", "/js/app-*"]
+# "/" goes through the Worker too, so a temporary server problem (or MAINTENANCE=1) shows the maintenance page there
+run_worker_first = ["/", "/app*", "/api/*", "/login*", "/js/app-*"]
 
 # Wake free Render demos (DEMOS in src/index.js; delete this block if there are none) every 10 minutes, Sun–Thu, 05:00–17:59 UTC
 # = about 07:00–20:00 in Israel (winter) / 08:00–21:00 (summer). See wakeDemos() in src/index.js.

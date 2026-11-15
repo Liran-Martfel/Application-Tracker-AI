@@ -27,7 +27,7 @@
 
     const statusColor = (s) => {
       const c = window.JT.C;
-      return { 'הוגש': 'var(--cds-chart-muted)', 'בתהליך': c[1], 'ראיון': c[2], 'הצעה': c[3], 'נדחה': 'var(--cds-chart-status-critical)' }[s] || c[0];
+      return { 'הוגש': 'var(--cds-chart-muted)', 'בתהליך': c[1], 'ראיון': c[2], 'הצעה': c[3], 'נדחה': 'var(--cds-chart-status-critical)', 'ארכיון': 'var(--cds-chart-muted)' }[s] || c[0];
     };
 
     let animated = false;
@@ -101,28 +101,18 @@
         else { el.textContent = '—'; }
       });
 
-      // weekly goal
-      const wk = dash.data('weekly'), gl = dash.data('goals');
-      const nowEl = root.querySelector('.jt-goal-now'), tgEl = root.querySelector('.jt-goal-target'), fill = root.querySelector('.jt-goal-fill'), msg = root.querySelector('.jt-goal-msg');
-      if (wk.status === 'ok' && gl.status === 'ok' && gl.data[0]) {
-        const t = new Date(); const ws = new Date(Date.UTC(t.getFullYear(), t.getMonth(), t.getDate() - t.getDay())).toISOString().slice(0, 10);
-        const row = (wk.data || []).find((r) => r.week === ws);
-        const n = row ? row.n : 0, goal = gl.data[0].weekly_goal;
-        nowEl.classList.remove('dash-skeleton');
-        nowEl.textContent = d3.format(',')(n);
-        if (row) { nowEl.setAttribute('data-source', 'weekly'); nowEl.setAttribute('data-field', 'n'); nowEl.setAttribute('data-where', 'week=' + ws); }
-        tgEl.textContent = d3.format(',')(goal);
-        tgEl.setAttribute('data-source', 'goals'); tgEl.setAttribute('data-field', 'weekly_goal'); tgEl.setAttribute('data-row', '0');
-        fill.style.width = Math.min(100, (n / Math.max(1, goal)) * 100) + '%';
-        msg.textContent = n >= goal ? 'עמדת ביעד השבוע 🎉' : `נשארו ${goal - n} הגשות כדי לעמוד ביעד`;
-      } else if (wk.status === 'error' || gl.status === 'error') { failLine(root.querySelector('.jt-goal')); }
-
       // interview prep
       const pr = dash.data('prep'), prepEl = document.getElementById('prep').querySelector('.jt-prep');
       prepEl.replaceChildren();
       if (pr.status === 'ok') {
         prepEl.classList.remove('dash-skeleton');
-        const items = pr.data || [];
+        // a prep page only while it matters: the application is open (not rejected, not archived) and the interview
+        // did not happen yet ("היה ראיון" in its next step)
+        const apps = dash.data('applications').data || [];
+        const items = (pr.data || []).filter((p) => {
+          const a = apps.find((x) => String(x.id) === String(p.app_id));
+          return a && a.status !== 'נדחה' && !(window.JT.isArchived && window.JT.isArchived(a)) && !/היה ראיון/.test(String(a.next_step || ''));
+        });
         if (!items.length) { const e = document.createElement('div'); e.className = 'jt-empty'; e.textContent = 'אין כרגע תהליכים פעילים שדורשים הכנה'; prepEl.appendChild(e); }
         items.forEach((p) => {
           const box = document.createElement('article'); box.className = 'jt-prep-item'; box.id = 'prep-' + String(p.id).replace(/[^A-Za-z0-9_-]/g, '');

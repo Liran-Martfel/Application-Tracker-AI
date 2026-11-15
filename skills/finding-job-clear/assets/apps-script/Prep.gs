@@ -27,10 +27,13 @@ function prepInterviews_(max) {
   const A = API_TABS.applications.name, P = API_TABS.prep.name;
   const have = new Set(readTab_(P).map((p) => String(p.app_id)));
   const cutoff = plusDays_(today_(), -PREP_DAYS);
-  const ivs = readTab_(API_TABS.events.name).filter((e) => e.kind === 'ראיון' && String(e.date).slice(0, 10) >= cutoff);
-  const hadIv = (a) => ivs.some((e) => (a.thread_id && String(e.thread_id) === String(a.thread_id)) || slug_(e.company) === slug_(a.company));
-  const todo = readTab_(A).filter((a) => a.id && !have.has(String(a.id)) && a.status !== 'נדחה' && !BLOCKED.test(a.company + ' ' + a.role)
-    && (a.status === 'ראיון' || hadIv(a)));
+  // only an interview invitation that came by mail ("mail-" rows), for that very application (its thread, or the same
+  // company AND role) — never an own update ("site-"/"life-"), never another role at the same company
+  const ivs = readTab_(API_TABS.events.name).filter((e) => /^mail-/.test(String(e.id)) && e.kind === 'ראיון' && String(e.date).slice(0, 10) >= cutoff);
+  const hadIv = (a) => ivs.some((e) => (a.thread_id && String(e.thread_id) === String(a.thread_id)) ||
+    (slug_(e.company) === slug_(a.company) && slug_(e.role) === slug_(a.role) && !/^לא צוין/.test(String(a.role || ''))));
+  const todo = readTab_(A).filter((a) => a.id && !have.has(String(a.id)) && a.status !== 'נדחה' && !/היה ראיון/.test(String(a.next_step || ''))
+    && !BLOCKED.test(a.company + ' ' + a.role) && hadIv(a));
   let made = 0;
   for (const a of todo) {
     if (made >= max) break;
@@ -61,8 +64,11 @@ function followupDrafts_(max) {
   max = max || 3;
   const A = API_TABS.applications.name, today = today_();
   const me = String(Session.getActiveUser().getEmail() || '').toLowerCase();
+  // the same rule as everywhere: a follow-up only to a real direct address (never a reply to a no-reply system mail),
+  // and never before 10 days since the application
   const due = readTab_(A).filter((a) => ['הוגש', 'בתהליך'].indexOf(a.status) >= 0 && a.followup_after && String(a.followup_after).slice(0, 10) <= today
-    && !a.followup_draft && a.thread_id && !BLOCKED.test(a.company + ' ' + a.role));
+    && String(a.applied || '').slice(0, 10) <= plusDays_(today, -10) && JS_EMAIL.test(String(a.direct_contact || '').trim())
+    && !a.followup_draft && !a.followup_sent && a.thread_id && !BLOCKED.test(a.company + ' ' + a.role));
   let made = 0;
   for (const a of due) {
     if (made >= max) break;

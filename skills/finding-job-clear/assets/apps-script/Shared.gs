@@ -5,7 +5,7 @@
  */
 // the code version: the same string as website/src/version.js (scripts/check-version.mjs checks). The site compares it
 // with its own and Nika says when one side is behind (a file not pasted, or the site not deployed).
-const CODE_VERSION = '2026.11.15';
+const CODE_VERSION = '2026.11.15.6';
 const AI_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash'];   // first the light one; the second only if the first is unavailable
 const AI_DAILY_MAX = 40;                                            // stays far below the free daily quota
 
@@ -202,7 +202,8 @@ function jobState_(today) {
   const waiting = readTab_(API_TABS.events.name)
     .filter((e) => /^true$/i.test(String(e.action)) && String(e.date).slice(0, 10) >= day30 && !closed.has(String(e.thread_id || '')) && !BLOCKED.test(e.company + ' ' + e.text))
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
-  const followDue = open.filter((a) => a.followup_after && String(a.followup_after).slice(0, 10) <= today && !a.followup_sent && JS_EMAIL.test(String(a.direct_contact || '').trim()));
+  const day10 = plusDays_(today, -10);   // never a follow-up before 10 days since the application
+  const followDue = open.filter((a) => a.followup_after && String(a.followup_after).slice(0, 10) <= today && String(a.applied || '').slice(0, 10) <= day10 && !a.followup_sent && JS_EMAIL.test(String(a.direct_contact || '').trim()));
   return { today, apps, open, waiting, followDue, archived: apps.filter(isArchived) };
 }
 
