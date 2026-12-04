@@ -23,8 +23,11 @@ export const CHANGE = [
   'תוסיפי הגשה ל-Brightloop, AI Engineer', 'אני רוצה לעדכן סטטוס של הגשה', 'בא לי לרשום שיחה שהייתה לי', 'תוסיפי אירוע: שיחה עם המגייסת', 'תרשמי שהראיון היה טוב',
   'תזכירי לי מחר ב-10 לשלוח פולואפ', 'תזכירי לי ביום ראשון להתקשר אליהם', 'תכיני לי טיוטת פולואפ ל-Orbit Labs',
   'תנסחי לי מייל תודה אחרי הראיון', 'תמחקי את המשרה של Pixel Harbor', 'המשרה הזאת לא רלוונטית, תורידי אותה',
+  'המשרה של DevRob לא מקבלת גיוסים, תכניסי אותה לארכיון', 'תעבירי את המשרה לארכיון, לא נדרש גיוס', 'החברה לא מקבלת גיוסים לשלב זה, אפשר להכניס אותם לארכיון',
+  'תמחקי את הטיוטה', 'כן, ותמחקי את הטיוטה', 'תמחקי את טיוטת הפולואפ ל-Orbit Labs', 'תסירי את המשרה, היא לא רלוונטית',
+  'תכיני תשובה למייל של Northwind', 'תנסחי תשובה למגייסת של Cobalt Labs', 'תכתבי תשובה למייל שקיבלתי מ-Granite Security',
   'I applied to Globex today', 'They called me from Initech', 'I got rejected by Hooli', 'Remind me tomorrow to call them',
-  'Add an application for Tessera Compute', 'Mark Nimbus AI as rejected', 'Draft a follow-up email to Orbit Labs',
+  'Add an application for Tessera Compute', 'Mark Nimbus AI as rejected', 'Draft a follow-up email to Orbit Labs', 'Draft a reply to the recruiter from Orbit Labs',
 ];
 
 // NO_CHANGE: questions, chat, thanks, interview practice, explanations: none of them changes any data
@@ -35,6 +38,7 @@ export const NO_CHANGE = [
   'מה הקשר לדחות?', 'למה הצעת את זה?', 'מה זה הכפתור הזה?', 'למה רשמת שזה נדחה?', 'למה עדכנת את הסטטוס שלהם?', 'למה את מציעה להוסיף את זה?', 'לא הבנתי, תסבירי', 'מה את יודעת לעשות?',
   'בוא נתרגל ראיון', 'תשאלי אותי שאלה על הפרויקטים שלי', 'איך כדאי לענות על שאלת חולשות?', 'תסבירי לי מה זה RAG',
   'תספרי לי על הפרויקט ShelfScan', 'תסכמי לי את השבוע', 'איך היה השבוע שלי בחיפוש?', 'מה השלב הבא אצל Brightloop?',
+  'מה יש לי השבוע ביומן?', 'מה יש לי מחר?', 'יש לי משהו ביומן ביום שלישי?', 'תרגול ראיון באנגלית', 'בוא נתרגל ראיון באנגלית', 'הכנה לראיון ב-Northwind',
   'תודה!', 'היי', 'בוקר טוב', 'סבבה, הבנתי', 'מעולה', 'אוקיי',
   "What's waiting for me?", 'Did anyone reply?', "Let's practice an interview", 'When did I apply to Quanta Systems?',
   'Explain this button', 'Thanks!', 'How many applications are open?',

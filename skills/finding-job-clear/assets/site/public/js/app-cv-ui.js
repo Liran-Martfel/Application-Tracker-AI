@@ -1,4 +1,4 @@
-/* The "קובץ קורות חיים למשרה" button in the CV card: one Gemini call (plus at most one fix-up call) through
+/* The "שדרוג קורות חיים" button in the CV card: one Gemini call (plus at most one fix-up call) through
    /api/private/gen, the checks in app-cv-file.js, a review of only the changed lines, then PDF (print view → "Save as PDF")
    or Word (.docx built here). After a download, a Word copy is kept in Drive (folder "קורות חיים שנשלחו") and linked to
    the application, so you always know which version went to which company. */

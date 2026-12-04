@@ -14,16 +14,24 @@ fs.mkdirSync('test/shots', { recursive: true });
   for (const [w, h] of [[1280, 900], [390, 844]]) for (const scheme of ['light', 'dark']) {
     const tag = `${w}-${scheme}`;
     // a normal browser user agent: the site ignores "HeadlessChrome" as a bot in the visitor stats
-    const ctx = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, locale: 'he-IL', extraHTTPHeaders: { 'CF-Connecting-IP': IP }, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36' + (w < 600 ? ' Mobile' : '') });
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, locale: 'he-IL', extraHTTPHeaders: { 'CF-Connecting-IP': '198.51.101.' + (1 + Math.floor(Math.random() * 250)) }, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36' + (w < 600 ? ' Mobile' : '') });
     await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: B });
     const page = await ctx.newPage(); const errs = [];
-    page.on('console', (m) => { if (m.type() === 'error' && !/fonts\.g|ERR_|net::|status of 401/.test(m.text())) errs.push(m.text()); });
+    page.on('console', (m) => { if (m.type() === 'error' && !/fonts\.g|ERR_|net::|status of 40[01]/.test(m.text())) errs.push(m.text()); });
     page.on('pageerror', (e) => errs.push(String(e)));
     const sw = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
     // ---- public page ----
     await page.goto(B + '/'); await page.waitForTimeout(400);
     ok(`${tag} public no h-scroll`, (await sw()) <= 0, String(await sw()));
+    { // project card images: each loads (naturalWidth > 0) or is absent; sized, no layout shift
+      await page.evaluate(() => document.querySelectorAll('.s-img').forEach((i) => { i.loading = 'eager'; }));
+      await page.waitForFunction(() => [...document.querySelectorAll('.s-img')].every((i) => i.complete), null, { timeout: 8000 }).catch(() => {});
+      const imgs = await page.evaluate(() => [...document.querySelectorAll('.s-img')].map((i) => ({ w: i.naturalWidth, a: !!i.alt, d: i.getAttribute('width') === '1200' && i.getAttribute('height') === '750' })));
+      ok(`${tag} public: project images load (${imgs.length})`, imgs.length >= 5 && imgs.every((i) => i.w > 0 && i.a && i.d), JSON.stringify(imgs));
+      ok(`${tag} public: project images no h-scroll`, (await sw()) <= 0, String(await sw()));
+      if (scheme === 'light') { await page.locator('#proj-card').scrollIntoViewIfNeeded(); await page.locator('#proj-card').screenshot({ path: `test/shots/public-projects-${tag}.png` }); }
+    }
     // visitors don't see the "My dashboard" button; the only way in is the small lock in the footer
     ok(`${tag} public: no dashboard button`, (await page.locator('#mine:visible').count()) === 0);
     ok(`${tag} public: footer lock leads to sign-in`, (await page.locator('footer a.owner[href="/app"]').count()) === 1);
@@ -147,9 +155,32 @@ fs.mkdirSync('test/shots', { recursive: true });
         ok(`${tag} waiting mail counted before`, before >= 1 && (await n('.jt-replies tbody tr[data-key="ev-wait-1"]')) === 1, String(before));
         await page.locator('.jt-replies tbody tr[data-key="ev-wait-1"] .jt-rep-btn', { hasText: 'לא רלוונטי' }).click();
         ok(`${tag} "לא רלוונטי" → waiting_me drops`, await wait(page.waitForFunction((b) => Number(document.querySelector('#kpis [data-field="waiting_me"]').textContent.trim()) === b - 1, before, { timeout: 10000 })));
-        const logged = (await (await fetch(`http://127.0.0.1:${process.env.MOCK_PORT || 8788}/__log`)).json()).filter((x) => x.action === 'set_event_state');
+        await page.waitForFunction(() => !document.querySelector('.jt-replies .jt-rep-btn:disabled'), null, { timeout: 8000 }).catch(() => {});
+        // the optimistic UI drops the KPI before the request leaves the page: poll the mock log (up to 5 s) instead of reading it once
+        let logged = [];
+        for (let t0 = Date.now(); Date.now() - t0 < 5000; await new Promise((r) => setTimeout(r, 100))) {
+          logged = (await (await fetch(`http://127.0.0.1:${process.env.MOCK_PORT || 8788}/__log`)).json()).filter((x) => x.action === 'set_event_state');
+          if (logged.some((x) => x.id === 'ev-wait-1' && x.state === 'לא רלוונטי')) break;
+        }
         ok(`${tag} set_event_state sent with id and state`, logged.some((x) => x.id === 'ev-wait-1' && x.state === 'לא רלוונטי'), JSON.stringify(logged.at(-1)));
         ok(`${tag} the row leaves the replies and shows in the archive with the reason`, (await n('.jt-replies tbody tr[data-key="ev-wait-1"]')) === 0 && (await page.locator('.jt-arch tbody .jt-arch-why', { hasText: 'סימנת: לא רלוונטי' }).count()) >= 1);
+      }
+
+      // each button removes its row from the waiting list at once, and the state survives a reload (the mock keeps it)
+      if (w > 600) {
+        await page.locator('.jt-rep-chips .jt-chip', { hasText: 'הכל' }).click();
+        const inWait = (id) => page.evaluate((i) => window.JT.waitingRows(window.dash.data('events').data, window.dash.data('mail_live').data).some((r) => r.id === i), id);
+        ok(`${tag} ev-wait-2 is waiting before "עניתי"`, (await inWait('ev-wait-2')) && (await n('.jt-replies tbody tr[data-key="ev-wait-2"]')) === 1);
+        await page.locator('.jt-replies tbody tr[data-key="ev-wait-2"] .jt-rep-btn', { hasText: 'עניתי' }).click();
+        ok(`${tag} "עניתי" → leaves the waiting list right away`, await wait(page.waitForFunction(() => !window.JT.waitingRows(window.dash.data('events').data, window.dash.data('mail_live').data).some((r) => r.id === 'ev-wait-2'), null, { timeout: 2000 })));
+        ok(`${tag} "עניתי" → row shows שלחת תגובה`, (await page.locator('.jt-replies tbody tr[data-key="ev-wait-2"] .jt-pill').allTextContents()).join('') === 'שלחת תגובה');
+        // an error from the server: message shown, row restored with its buttons
+        await page.locator('.jt-replies tbody tr[data-key="ev-wait-3"] .jt-rep-btn', { hasText: 'עניתי' }).click();
+        ok(`${tag} server error → Hebrew message shown`, await wait(page.waitForFunction(() => { const e = document.querySelector('.jt-rep-msg'); return e && !e.hidden && /לא הצלחתי לשמור/.test(e.textContent); }, null, { timeout: 5000 })));
+        ok(`${tag} server error → row back, buttons enabled`, (await inWait('ev-wait-3')) && (await page.locator('.jt-replies tbody tr[data-key="ev-wait-3"] .jt-rep-btn:not([disabled])').count()) === 2);
+        await page.reload(); await page.waitForSelector('.jt-replies tbody tr[data-key]', { timeout: 15000 });
+        await page.locator('.jt-rep-chips .jt-chip', { hasText: 'הכל' }).click();
+        ok(`${tag} after reload: ev-wait-1 gone (archive), ev-wait-2 not waiting, ev-wait-3 still waiting`, !(await inWait('ev-wait-1')) && !(await inWait('ev-wait-2')) && (await inWait('ev-wait-3')) && (await n('.jt-replies tbody tr[data-key="ev-wait-1"]')) === 0);
       }
 
       // rejected applications (status נדחה) go to the archive: their mails are never in "תשובות ופניות שקיבלת"
@@ -209,20 +240,7 @@ fs.mkdirSync('test/shots', { recursive: true });
       if (process.env.PRINT_SHOT && /he|rtl/i.test(tag + ph.slice(0, 80))) { try { const pp = await page.context().newPage(); await pp.setViewportSize({ width: 800, height: 1130 }); await pp.setContent(ph); await pp.screenshot({ path: process.env.PRINT_SHOT, fullPage: true }); await pp.close(); } catch (e) { /* screenshot only */ } }
       ok(`${tag} CV file: print view RTL, A4, projects before experience, no address`, ph.includes('dir="rtl"') && ph.includes('size: A4') && ph.indexOf('<h2 dir="rtl">פרויקטים</h2>') > 0 && ph.indexOf('<h2 dir="rtl">פרויקטים</h2>') < ph.indexOf('<h2 dir="rtl">ניסיון תעסוקתי</h2>') && !ph.includes('תל אביב') && !/<script/i.test(ph));
       ok(`${tag} CV file: print view has ONE summary, no subjective sentence, soft skills line without a label, Latin org isolated, years in Hebrew order`, (ph.match(/תקציר מקצועי/g) || []).length === 1 && !ph.includes('מוטיבציה') && !ph.includes('כישורים רכים') && ph.includes('<b>כישורים:</b>') && ph.includes('חשיבה אנליטית') && !ph.includes('חשיבה פיננסית') && ph.includes('<bdi dir="ltr">(Bluegate Logistics)</bdi>, 2021 – 2025'));
-      await page.click('#cv-apply');
-      ok(`${tag} CV apply → email`, await wait(page.waitForFunction(() => { const s = document.querySelector('.jt-sheet'); return s && !s.hidden && s.querySelector('textarea').value.includes('קורות החיים מצורפים'); }, null, { timeout: 10000 })));
-      ok(`${tag} CV apply → recipient = direct_contact`, (await page.locator('.jt-sheet input[type="email"]').inputValue()) === 'jobs@amitimai.example');
-      ok(`${tag} CV apply → attach note`, (await page.textContent('.jt-sheet')).includes('לצרף את קובץ קורות החיים בטיוטה ב-Gmail'));
-      await page.screenshot({ path: `test/shots/cv-sheet-${tag}.png` });
-      // the main button opens Gmail's compose window with the email ready, to attach the CV
-      // (the address is caught before it opens: the test browser is not signed in to Google)
-      await page.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(String(u)); return null; }; });
-      await page.locator('.jt-sheet button', { hasText: 'פתיחה ב-Gmail' }).click();
-      const composeUrl = (await page.evaluate(() => window.__opened[0])) || '';
-      ok(`${tag} CV apply → Gmail compose with to, subject and body`, /^https:\/\/mail\.google\.com\/mail\/\?/.test(composeUrl) && composeUrl.includes('view=cm') && composeUrl.includes('to=jobs%40amitimai.example') && /su=[^&]+/.test(composeUrl) && /body=[^&]+/.test(composeUrl), composeUrl.slice(0, 120));
-      await page.locator('.jt-sheet button', { hasText: 'שמירה כטיוטה' }).click();
-      ok(`${tag} CV apply → create_draft`, await wait(page.waitForSelector('.jt-sheet :text("נשמרה ב-Gmail")', { timeout: 10000 })));
-      await page.locator('.jt-sheet button', { hasText: 'סגירה' }).click();
+      ok(`${tag} CV card: no apply button, primary button renamed, title renamed`, (await page.locator('#cv-apply').count()) === 0 && (await page.textContent('#cv-go')).trim() === 'שדרוג קורות חיים' && (await page.textContent('#cv-h')).trim() === 'שדרוג קורות חיים');
       // a lead without an e-mail opens its job page in a new tab; one with an e-mail makes a Gmail draft and opens it
       await page.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(String(u)); return null; }; });
       await page.locator('.jt-leads tbody tr[data-key="lead-2"] .jt-apply').click();
@@ -298,6 +316,9 @@ fs.mkdirSync('test/shots', { recursive: true });
   ok('a trusted-device cookie is set too (long-lived)', !!dev && Number((/Max-Age=(\d+)/.exec(sc.find((c) => c.startsWith('__Host-d=')) || '') || [])[1]) > 300 * 86400);
   const ver = (c) => fetch(B + '/api/private/version', { headers: { Cookie: c } });
   ok('the session opens the private API', (await ver(sess)).status === 200);
+  { const us = await fetch(B + '/api/private/usage', { headers: { Cookie: sess } }), uj = await us.json().catch(() => ({}));
+    ok('usage: signed-in, no-store, the three budgets (Apps Script from the mock)', us.status === 200 && us.headers.get('cache-control') === 'no-store' && uj.apps_script && uj.apps_script.used === 12 && uj.apps_script.cap === 40 && uj.site_private && uj.site_private.cap === 400 && uj.site_public && uj.site_public.cap === 1500 && Number.isInteger(uj.site_private.used), JSON.stringify(uj));
+    ok('usage: without a session → 401', (await fetch(B + '/api/private/usage')).status === 401); }
   ok('the same value under the old cookie name "s" → 401', (await ver('s=' + sess.split('=').slice(1).join('='))).status === 401);
   const lo = setCookies(await fetch(B + '/api/logout', { method: 'POST', headers: { Cookie: sess } }));
   ok('logout clears __Host-s and the old "s"', lo.some((c) => /^__Host-s=;.*Max-Age=0/.test(c)) && lo.some((c) => /^s=;.*Max-Age=0/.test(c)), lo.join(' | '));
@@ -348,8 +369,8 @@ fs.mkdirSync('test/shots', { recursive: true });
   const log = await (await fetch(`http://127.0.0.1:${process.env.MOCK_PORT || 8788}/__log`)).json();
   ok('gen reached Gemini', log.filter((x) => x.gemini).length >= 4, String(log.filter((x) => x.gemini).length));
   ok('create_draft with server-side token', log.some((x) => x.action === 'create_draft' && x.to === 'jobs@amitimai.example' && x.token === 'test-token'));
-  // the address the model suggested is no application's direct contact, so the draft is saved without a recipient
-  ok('Nika draft from the dashboard keeps the edited subject (unknown address dropped)', log.some((x) => x.action === 'create_draft' && x.subject === 'פולואפ ערוך מהדשבורד' && !x.to));
+  // a draft is only proposed to a direct contact that is in the data (an unknown address is never proposed: test/nika.test.cjs)
+  ok('Nika draft from the dashboard keeps the edited subject and its known recipient', log.some((x) => x.action === 'create_draft' && x.subject === 'פולואפ ערוך מהדשבורד' && x.to === 'jobs@amitimai.example'));
   ok('the dashboard chat talks to Nika (her prompt, tools, from the dashboard)', log.some((x) => x.gemini && /^את ניקה/.test(x.sys) && x.tools && x.web));
   ok('update_application from approve', log.some((x) => x.action === 'update_application' && x.id === 'app-01' && x.status === 'בתהליך'));
   ok('follow-up draft saved on the row', log.some((x) => x.action === 'update_application' && x.followup_draft));

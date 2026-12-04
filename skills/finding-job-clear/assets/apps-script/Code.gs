@@ -12,7 +12,7 @@ const LABEL = 'חיפוש עבודה';
 const LOOKBACK = '3d';
 // job-mail senders: recruiting systems and job boards. CHANGE: add the domains of companies the user applies to directly
 const SENDERS = ['myworkday.com', 'greenhouse.io', 'lever.co', 'smartrecruiters.com', 'successfactors.com', 'icims.com', 'teamtailor-mail.com', 'comeet.co', 'comeet-notifications.com', 'hunterhrms.com', 'niloosoft.com', 'webcand.com', 'manatal.com', 'adamtotal.co.il', 'sparkhire.com', 'jobs-noreply@linkedin.com', 'noreply@google.com', 'noreply+jobs@google.com'];
-const SUBJECT_WORDS = ['"your application"', '"thank you for applying"', '"application received"', '"thanks for applying"', '"we got it"', '"thank you for your application"', 'מועמדות', 'מועמדותך', '"קורות החיים"', 'interview', 'ראיון'];
+const SUBJECT_WORDS = ['"your application"', '"thank you for applying"', '"application received"', '"thanks for applying"', '"we got it"', '"thank you for your application"', 'מועמדות', 'מועמדותך', '"קורות החיים"', 'interview', 'ראיון', 'assessment', '"next step"', '"next steps"', 'מבחן', 'שאלון', 'מטלה'];
 
 const RULES = [
   ['דחייה', /unfortunately|not to proceed|decided not to|not moving forward|other candidates|position has been filled|not been selected|not (a|the right) (good )?fit|keep your (cv|resume|details) on file|future (opportunities|openings)|לצערנו|לא נמשיך|לא התאים|לא מתאימ|לא רלוונטי|לא נמצאת מתאים|לא נמצאת מתאימה|מישהו אחר|מועמדים אחרים|המשרה אוישה|לא נוכל להתקדם|נשמח לעדכן|נעדכן אותך|כשימצאו משרות|משרות מתאימות/i],
@@ -62,7 +62,7 @@ function companyFromSubject_(subject) {
   const s = String(subject || '').replace(/\s+/g, ' ').trim();
   const j = jobFromSubject_(s); if (j) return j.company;
   const pats = [
-    /(?:לחברת|בחברת)\s+(.+?)(?=\s+(?:התקבלה|התקבל|התקבלו)(?:\s|$)|[,.!:;()]|$)/,   // "מועמדותך לחברת הפניקס התקבלה"
+    /(?:לחברת|בחברת)\s+(.+?)(?=\s+(?:התקבלה|התקבל|התקבלו)(?:\s|$)|[,.!:;()]|$)/,   // "מועמדותך לחברת אינטק התקבלה"
     /מועמדות(?:ך)?\s*[-–—:]\s*(.+)$/,                                               // "תודה על הגשת מועמדותך - Acme Robotics"
     /\binterest in\s+([A-Z][\w&.'\- ]*?[\w&.])(?=\s*(?:[!.,:;()]|$)|\s[-–—]\s)/,       // "Thank you for your interest in Example Corp"
     SUBJECT_CO,                                                                       // "Thank you for applying to SAP - please share…"
@@ -101,8 +101,11 @@ function runFeed(lookback) {
   catch (e) { console.warn('tracker update failed', e); st.getRange(2, 5).setValue('עדכון ההגשות נכשל: ' + String(e && e.message || e)); }
   try { if (typeof lifecycle_ === 'function') lifecycle_(); } catch (e) { console.warn('lifecycle failed', e); }   // Lifecycle.gs: ✓ tasks, after interviews, follow-ups, archive
   try { cleanProps_(); } catch (e) { console.warn('properties cleanup failed', e); }   // Shared.gs: old alert_* and friends, after Lifecycle
+  try { fixMixedScripts_(); } catch (e) { console.warn('mixed scripts fix failed', e); }   // once (Script Property guard)
   try { purgeBlocked_(); } catch (e) { console.warn('purge failed', e); }
   try { backfillTasks_(); } catch (e) { console.warn('tasks backfill failed', e); }
+  try { labelByStatus_(); } catch (e) { console.warn('status labels failed', e); }   // Lifecycle.gs: one status label per application thread
+  try { calendarFollowups_(); } catch (e) { console.warn('follow-up calendar failed', e); }   // Lifecycle.gs: all-day follow-up events
   // no-Claude automations in their own files: Leads.gs, Prep.gs, Visitors.gs, Watchdog.gs (Gemini steps skip quietly without GEMINI_KEY)
   try { scoreNewLeads_(); } catch (e) { console.warn('lead scoring failed', e); }
   try { rescoreLeads_(); } catch (e) { console.warn('lead rescoring failed', e); }   // once: old recommendations against the CV
@@ -111,7 +114,31 @@ function runFeed(lookback) {
   try { followupDrafts_(3); } catch (e) { console.warn('follow-up drafts failed', e); }
   try { siteActivity_(); } catch (e) { console.warn('site activity failed', e); }
   try { backupSheet_(); } catch (e) { console.warn('backup failed', e); }
+  try { ensureQualityTrigger_(); } catch (e) { console.warn('quality trigger failed', e); }   // Watchdog.gs: the weekly data check heals itself
   try { pushSite_(); } catch (e) { console.warn('push failed', e); }   // Push.gs, last: the site and Nika get the new data at once
+}
+
+/**
+ * One-time fixer (runFeed runs it once; guarded by the Script Property 'mixed_scripts_fixed_v1'; the owner can also run it by hand
+ * after deleting that property): Arabic / Cyrillic letters that Gemini mixed into the text of existing rows are cleaned
+ * (look-alikes to Latin, the rest dropped). Leads: why, about, role_desc. Prep: about, questions, todo. Events: text.
+ */
+function fixMixedScripts_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('mixed_scripts_fixed_v1') === 'done') return { fixed: 0, skipped: true };
+  const plan = [[API_TABS.job_leads.name, ['why', 'about', 'role_desc']], [API_TABS.prep.name, ['about', 'questions', 'todo']], [API_TABS.events.name, ['text']]];
+  let fixed = 0;
+  plan.forEach(([tab, cols]) => {
+    if (!sheetOf_(tab)) return;
+    readTab_(tab).forEach((r) => {
+      const patch = {};
+      cols.forEach((c) => { const v = r[c]; if (typeof v === 'string' && sanitizeHe_(v) !== v) patch[c] = sanitizeHe_(v); });
+      if (r.id && Object.keys(patch).length) { updateRow_(tab, r.id, patch); fixed++; }
+    });
+  });
+  props.setProperty('mixed_scripts_fixed_v1', 'done');
+  console.log('mixed scripts fixed', fixed);
+  return { fixed };
 }
 
 /* ===== מיילים → הגשות ואירועים, בלי Claude (רץ אחרי runFeed) =====
@@ -126,6 +153,70 @@ const CHANNELS = [[/linkedin\./, 'LinkedIn'], [/comeet/, 'Comeet'], [/hunterhrms
   [/greenhouse|lever\.co|myworkday|smartrecruiters|successfactors|icims|teamtailor|amazon\.jobs|careers\./, 'אתר החברה']];
 const TRACK_DAYS = 14;
 
+// mail that no company wrote: bounces ("Delivery Status Notification"), auto-replies, out-of-office. It never becomes an event,
+// an application or a status change (27.11.2026: bounces of your own mails were read as "progress" and "details requested").
+const SYSTEM_MAIL = /delivery status notification|undeliver(?:able|ed)|mail delivery (?:failed|subsystem)|delivery (?:has )?failed|returned mail|failure notice|message (?:not|could not be) delivered|address not found|out of (?:the )?office|automatic reply|auto(?:matic)?[- ]?reply|autoreply|ההודעה לא נמסרה|לא נמסר|מענה אוטומטי|תשובה אוטומטית|מחוץ למשרד/i;
+const SYSTEM_FROM = /^(?:googlemail\.com|mailer-daemon.*|postmaster.*)$/i;
+function systemMail_(m) { return SYSTEM_MAIL.test(String(m.subject || '')) || SYSTEM_FROM.test(String(m.from_domain || '').trim()); }
+// only what the sender wrote now: no quoted lines, nothing after "On … wrote:" (the quoted original read as the company's words)
+function newMailText_(body) {
+  return String(body || '').split(/\r?\n/).filter((l) => !/^\s*>/.test(l)).join('\n')
+    .split(/\n\s*(?:On .{5,80} wrote:|-{2,}\s*(?:Original Message|Forwarded message)|From:\s|בתאריך .{5,60} כתב|‏?ב-.{5,60} מאת)/)[0].trim();
+}
+const REJECT_IN_BODY = /לצערנו|אין התאמה|לא נמצאה התאמה|החלטנו (?:שלא|לא|להתקדם עם)|unfortunately|not (?:to )?(?:move|moving|proceed|proceeding) forward|decided to (?:move forward|proceed|pursue) with other|will not be (?:moving|progressing)|not been selected/i;
+const APPLIED_RE = /thank(?:s| you)[^.\n]{0,60}\bappl(?:y|ying|ication)\b|next steps? for your application|application (?:was )?(?:received|submitted)|we received your application|תודה על הגשת (?:ה)?מועמדות|מועמדותך התקבלה|קורות החיים (?:שלך )?(?:נקלטו|התקבלו)/i;
+function domainCompany_(d) { const b = baseDomain_(d).split('.')[0]; return b ? b.charAt(0).toUpperCase() + b.slice(1) : ''; }
+function atsName_(d) { const m = String(d || '').match(ATS); return m ? m[0].replace(/^./, (c) => c.toUpperCase()) : 'מערכת גיוס'; }
+// "…לתפקיד באקמה תעשיות.", "צוות משאבי אנוש -Globex", "מועמדותך לחברת אינטק"
+function companyFromBody_(body) {
+  const t = String(body || '').replace(/\s+/g, ' ');
+  const pats = [/(?:לתפקיד|למשרה) ב(?!חברה\b)([א-ת"'\w][^.,!\n]{1,30}?)(?=[.,!]|\s(?:קורות|ו?הם|אנו|נשמח)|$)/, /לחברת\s+([^.,!\n]{2,30}?)(?=[.,!]|\s(?:התקבל|קורות)|$)/,
+    /צוות (?:משאבי אנוש|הגיוס|גיוס)\s*[-–—]\s*([A-Za-zא-ת][\w"'א-ת ]{1,25}?)(?=[.,!]|$|\s{2})/];
+  for (const re of pats) { const m = t.match(re); if (m && m[1].trim().length > 1) return m[1].trim(); }
+  return '';
+}
+// a role taken from a sentence of the mail is not a role: "applying for a", "your application for the", "taking the time to apply for the following"
+const ROLE_FROM_SENTENCE = /(?:interest in|applying(?: for| to)?|apply for|application for|applied (?:for|to))\s+(?:the |a |an |our )?(.+?)(?:\s+(?:role|position|job|opening))?\s*[!.]?$/i;
+const BAD_ROLE = /^(?:a|an|the|our|following|position|role|job|opening|this|that)?$|^(?:for|to|the|a|an|your|our|this|thank|thanks)\b|applying|your (?:application|interest)|taking the time|התקבלה בהצלחה|הגשת מועמדות|מועמדותך|{{FIRST_NAME_HE}}|{{FIRST_NAME_EN}}/i;
+function cleanRole_(role) {
+  let r = String(role || '').replace(/\s+/g, ' ').trim();
+  const m = r.match(ROLE_FROM_SENTENCE); if (m) r = m[1].trim();
+  r = r.replace(/^(?:the|a|an)\s+/i, '').trim();
+  return r.length < 3 || BAD_ROLE.test(r) || /^לא צוין/.test(r) ? '' : r.slice(0, 60);
+}
+// a job board or a mail service is not the company you applied to
+const GENERIC_CO = /^(?:indeed|jobsai|linkedin|alljobs|drushim|jobmaster|glassdoor|gmail|googlemail|outlook|hotmail|mail|noreply|no-reply|notifications?)$/i;
+function cleanCompany_(company) {
+  const c = String(company || '').trim();
+  return GENERIC_CO.test(c) ? 'לא צוין (' + c + ')' : c;
+}
+
+// the mail says the submission was NOT completed: the status never advances; the next step is to finish it (needs {{FIRST_NAME_EN}})
+const INCOMPLETE_RE = /application (?:is |was |has been )?(?:incomplete|not (?:been )?(?:completed|submitted|finali[sz]ed))|incomplete application|(?:did not|didn'?t|haven'?t|have not) (?:complete|finish|submit)(?:ed)?\b[^.]{0,40}application|(?:please |to )complete your application|complete your application|finish your application|application (?:is )?(?:still )?pending your|missing (?:information|details|documents)|לא הושלמ[הו]|מסירת הפרטים לא הושלמה|חסרים פרטים|השלם(?:ת)? את (?:ה)?(?:הגשה|מועמדות|הבקשה)|להשלמת (?:ה)?(?:הגשה|מועמדות)|נא להשלים/i;
+const INCOMPLETE_NEXT = 'להשלים את ההגשה';
+const MAIL_AI_MAX = 5;   // Gemini calls that read a mail body per run
+const MAIL_AI_KINDS = ['דחייה', 'ראיון', 'מטלה', 'הצעה', 'בקשת פרטים', 'להשלים הגשה', 'אישור הגשה', 'אחר'];
+/**
+ * One short Gemini call that reads the mail text. Returns { kind, summary } or null (no key, no budget, error, bad answer).
+ * The answer is cached per message id in a Script Property, so a mail is never read twice.
+ */
+function classifyMailAi_(msgId, subject, body, budget) {
+  const props = PropertiesService.getScriptProperties(), key = 'mailai_' + msgId;
+  const cached = props.getProperty(key);
+  if (cached) { try { return JSON.parse(cached); } catch (e) { /* read again */ } }
+  if (budget && budget.left <= 0) return null;
+  const clean = newMailText_(body).slice(0, 1500);
+  if (budget) budget.left--;
+  const o = askGemini_(['Classify this email a job candidate received from a company. Return JSON only: {"kind":"...","summary_he":"..."}',
+    'kind is exactly one of: ' + MAIL_AI_KINDS.join(' | ') + '. "להשלים הגשה" = the application was NOT completed and the candidate must finish it. "אחר" = nothing that needs action.',
+    'summary_he = one short Hebrew line (up to 100 characters) saying what the mail wants. Do not invent facts.',
+    'Subject: ' + subject, 'Text:\n' + clean].join('\n'), { json: true, maxTokens: 200 });
+  if (!o || MAIL_AI_KINDS.indexOf(o.kind) < 0) return null;
+  const r = { kind: o.kind, summary: STRIP_PHONES(String(o.summary_he || '')).replace(/\s+/g, ' ').trim().slice(0, 140) };
+  try { props.setProperty(key, JSON.stringify(r)); } catch (e) { /* cache is optional */ }
+  return r;
+}
+
 // your own reply that says you are out: only the new text is read, never the quoted mail below it
 const DECLINE_RE = /לא\s*רלוונטי|לא\s*מעוניי?ן|לא\s*מעוניינת|לא\s*מתאים\s*לי|אני\s*מוותר|אני\s*מוותרת|תודה,?\s*אני\s*כבר\s*לא|not\s+interested|no\s+longer\s+interested|not\s+relevant\s+for\s+me|\bwithdraw/i;
 function ownReplyText_(body) {
@@ -137,6 +228,25 @@ function ownReplyText_(body) {
   return keep.join('\n').slice(0, 1500);
 }
 
+const FOLLOWUP_WORDS = /פולואפ|follow[\s-]?up/i;
+/**
+ * A mail you sent in a NEW thread that is a follow-up of an open application: it goes to that application's direct contact,
+ * or its subject has "פולואפ"/"follow up" and the application's role or company. Returns the application or null.
+ */
+function followupMatch_(apps, to, subject, day) {
+  const low = (x) => String(x || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const addr = low(to), subj = low(subject);
+  const open = apps.filter((a) => a.status !== 'נדחה' && !BLOCKED.test(a.company) && String(a.applied || '').slice(0, 10) < day);
+  const byRole = (list) => list.filter((a) => low(a.role).length > 4 && !/^לא צוין/.test(a.role) && subj.indexOf(low(a.role)) >= 0).pop();
+  const direct = addr ? open.filter((a) => low(a.direct_contact) === addr) : [];
+  if (direct.length) return byRole(direct) || direct.sort((x, y) => String(x.applied).localeCompare(String(y.applied))).pop();
+  if (!FOLLOWUP_WORDS.test(subj)) return null;
+  const hit = byRole(open);
+  if (hit) return hit;
+  const co = open.filter((a) => slug_(a.company).length > 2 && slug_(subj).indexOf(slug_(a.company)) >= 0);
+  return co.length === 1 ? co[0] : null;
+}
+
 function applyMailsToTracker_() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) { console.warn('tracker: busy, skipped'); return { skipped: true }; }
@@ -144,11 +254,12 @@ function applyMailsToTracker_() {
     const A = API_TABS.applications.name, E = API_TABS.events.name;
     const apps = readTab_(A), events = readTab_(E);
     const cutoff = Utilities.formatDate(new Date(Date.now() - TRACK_DAYS * 864e5), 'Asia/Jerusalem', 'yyyy-MM-dd');
-    const mails = readTab_('מיילים').filter((m) => (m.direction === 'נכנס' || m.direction === 'יוצא') && String(m.date).slice(0, 10) >= cutoff && !BLOCKED.test([m.company, m.from_domain, m.subject].join(' ')))
+    const mails = readTab_('מיילים').filter((m) => (m.direction === 'נכנס' || m.direction === 'יוצא') && String(m.date).slice(0, 10) >= cutoff && !systemMail_(m) && !BLOCKED.test([m.company, m.from_domain, m.subject].join(' ')))
       .sort((a, b) => String(a.date).localeCompare(String(b.date)));
     const seenMsg = new Set(events.map((e) => String(e.msg_id)).filter(Boolean));
     const submitted = new Set(events.filter((e) => e.kind === 'הגשה' && e.thread_id).map((e) => String(e.thread_id)));
     const byThread = {}; apps.forEach((a) => { if (a.thread_id) byThread[String(a.thread_id)] = a; });
+    const byFollow = {}; apps.forEach((a) => { if (a.followup_thread && !byThread[String(a.followup_thread)]) byFollow[String(a.followup_thread)] = a; });   // a follow-up sent as a new thread
     const low = (x) => String(x || '').toLowerCase().replace(/\s+/g, ' ').trim();
     // the application whose role is named in the subject; else one applied within `days` days; else the company's only open one
     const matchApp = (company, subject, day, days) => {
@@ -168,13 +279,15 @@ function applyMailsToTracker_() {
     };
     const newApp = (company, role, jobId, channel, day, m, extra) => {
       const msg = String(m.msg_id), dom = String(m.from_domain || '').toLowerCase();
-      const a = Object.assign({ id: slug_(company) + '-' + msg.slice(-6), company, role: role || 'לא צוין', job_id: jobId || '', channel, applied: day, status: 'הוגש', last_update: day,
+      company = cleanCompany_(company);
+      const a = Object.assign({ id: slug_(company) + '-' + msg.slice(-6), company, role: cleanRole_(role) || 'לא צוין', job_id: jobId || '', channel, applied: day, status: 'הוגש', last_update: day,
         next_step: 'ממתין לתגובה', note: 'נוסף אוטומטית מ-Gmail', link: m.link, thread_id: String(m.thread_id), level: '', origin: /\.(co|ac|org|gov)\.il$/.test(dom) || /[֐-׿]/.test(company) ? 'ישראלית' : '',
         cv_version: '', followup_after: plusDays_(day, 10), followup_draft: '', followup_sent: '', direct_contact: '', direct_contact_note: '', relevant: '' }, extra || {});
       appendRow_(A, a); apps.push(a); byThread[a.thread_id] = a; out.added++;
       return a;
     };
     const out = { updated: 0, events: 0, added: 0, alerts: 0 };
+    const aiBudget = { left: MAIL_AI_MAX };
 
     mails.forEach((m) => {
       const msg = String(m.msg_id), thread = String(m.thread_id), day = String(m.date).slice(0, 10);
@@ -183,7 +296,7 @@ function applyMailsToTracker_() {
       if (m.direction === 'יוצא') {
         const subj = String(m.subject || '');
         // you answered in the thread of a known application that it is not relevant for you → the application goes to the archive
-        const known = byThread[thread];
+        const known = byThread[thread] || byFollow[thread];
         if (known && !(known.relevant === false || String(known.relevant).toLowerCase() === 'false')) {
           let own = '';
           try { own = ownReplyText_(GmailApp.getMessageById(msg).getPlainBody()); } catch (e) { own = ''; }
@@ -196,8 +309,24 @@ function applyMailsToTracker_() {
             return;
           }
         }
-        if (byThread[thread] || submitted.has(thread) || /^\s*(re|fw|fwd|השב|הועבר)\s*:/i.test(subj) || !OUT_APPLY.test(subj)) return;
+        if (known) return;   // a mail in the thread of an application (or of its follow-up): nothing new
         const to = (() => { try { return addresses_(GmailApp.getMessageById(msg).getTo())[0] || ''; } catch (e) { return ''; } })();
+        // a follow-up written as a NEW mail (not a reply): it counts as the application's follow-up, and its thread is remembered,
+        // so the company's answer in that thread is read as an answer to the application
+        if (!submitted.has(thread) && (!OUT_APPLY.test(subj) || FOLLOWUP_WORDS.test(subj))) {
+          const fu = followupMatch_(apps, to, subj, day);
+          if (fu) {
+            try { ensureCol_(A, 'followup_thread'); } catch (e) { console.warn('followup_thread column', e); }
+            const short = day.slice(8, 10) + '.' + day.slice(5, 7);
+            const patch = { followup_thread: thread, last_update: day };
+            if (String(fu.followup_sent || '').slice(0, 10) < day) Object.assign(patch, { followup_sent: day, followup_after: '', followup_draft: '', next_step: 'נשלח פולואפ ב-' + short + ', מחכים לתשובה' });
+            updateRow_(A, fu.id, patch); Object.assign(fu, patch); byFollow[thread] = fu; out.updated++;
+            appendRow_(E, { id: 'mail-' + msg, date: day, company: fu.company, role: fu.role, kind: 'פנייה', text: 'שלחת פולואפ ב-' + short, link: m.link, action: false, mail_state: 'נשלח ממך', thread_id: thread, msg_id: msg });
+            seenMsg.add(msg); out.events++;
+            return;
+          }
+        }
+        if (byThread[thread] || submitted.has(thread) || /^\s*(re|fw|fwd|השב|הועבר)\s*:/i.test(subj) || !OUT_APPLY.test(subj)) return;
         const company = String(m.company || '').trim() || String(m.from_domain || '').split('.')[0];
         if (!company || BLOCKED.test(company + ' ' + to)) return;
         const a = matchApp(company, subj, day, 3) || newApp(company, roleFromOwnSubject_(subj), '', 'מייל ישיר', day, m, { direct_contact: to, followup_after: plusDays_(day, 7), note: 'פנייה ישירה שלך (נוסף אוטומטית מ-Gmail)' });
@@ -212,11 +341,31 @@ function applyMailsToTracker_() {
       if (job) company = job.company;
       let bodyMemo = null;
       const bodyOf = () => { if (bodyMemo === null) { try { bodyMemo = String(GmailApp.getMessageById(msg).getPlainBody() || '').slice(0, 3000); } catch (e) { bodyMemo = ''; } } return bodyMemo; };
+      // a sender like jobalerts.initech.com / hiring.example.com: the company is the domain, not "jobalerts"
+      if (/^(?:jobalerts|alerts|hiring|careers|recruiting|recruitment|jobs|talent|notifications?|mail|no-?reply)$/i.test(company)) company = domainCompany_(m.from_domain) || company;
+      // a recruiting system (Adam Total, Hunter…) with no company in the subject: the body names it, else it is still an application
+      if (!company && ATS.test(String(m.from_domain || '')) && m.direction === 'נכנס') company = companyFromBody_(bodyOf()) || (m.kind === 'אישור הגשה' ? 'לא צוין (' + atsName_(m.from_domain) + ')' : '');
+      // a real rejection came with the subject "הגשת מועמדות…" and was read as a confirmation
+      if (m.kind === 'אישור הגשה' && REJECT_IN_BODY.test(newMailText_(bodyOf()))) m.kind = 'דחייה';
+      // "Thank you for taking the first step … by applying" filed as "אחר": it is a confirmation
+      if (REPLY_GENERIC.indexOf(String(m.kind || '')) >= 0 && !byThread[thread] && APPLIED_RE.test(String(m.subject || '') + '\n' + newMailText_(bodyOf()).slice(0, 600))) m.kind = 'אישור הגשה';
+
+      // the mail itself says the submission was not completed: never "progress"; the next step is to finish it
+      const incomplete = (a, summary) => {
+        if (a && a.status !== 'נדחה') { const patch = { next_step: INCOMPLETE_NEXT, last_update: day }; updateRow_(A, a.id, patch); Object.assign(a, patch); out.updated++; }
+        appendRow_(E, { id: 'mail-' + msg, date: day, company: (a || {}).company || company || 'לא ידוע', role: (a || {}).role || 'לא צוין', kind: 'התקדמות', text: summary || STRIP_PHONES(m.subject || '').slice(0, 200),
+          link: m.link, action: true, mail_state: 'לא נקרא — כדאי להיכנס', thread_id: thread, msg_id: msg });
+        seenMsg.add(msg); out.events++;
+      };
+      if (company && ['דחייה', 'ראיון', 'הצעה'].indexOf(m.kind) < 0 && INCOMPLETE_RE.test(String(m.subject || '') + '\n' + newMailText_(bodyOf()))) {
+        incomplete(byThread[thread] || byFollow[thread] || matchApp(company, m.subject, day, 3) || matchApp(company, m.subject, day, 0), '');
+        return;
+      }
 
       // several jobs in one thread (Example Corp sends one confirmation per job): a confirmation that names its job id / role gets its OWN application
       if (m.kind === 'אישור הגשה' && company) {
         const named = rejectedRole_((bodyOf().match(/application for (?:the )?.{3,90}? (?:role|position)(?=\s|[.,]|$)/i) || [bodyOf()])[0] + ' ' + (m.subject || ''));
-        const roleNamed = /\b(?:role|position)\b/i.test(bodyOf()) ? named.role : '';
+        const roleNamed = /\b(?:role|position)\b/i.test(bodyOf()) ? cleanRole_(named.role) : '';
         if (named.jobId || roleNamed) {
           const sameCo = apps.filter((a) => slug_(a.company) === slug_(company));
           const hit = (named.jobId && sameCo.find((a) => low(a.job_id) === low(named.jobId))) ||
@@ -240,9 +389,10 @@ function applyMailsToTracker_() {
         }
       }
 
-      let app = byThread[thread] || (MAIL_STATUS[m.kind] && m.kind !== 'דחייה' && company ? matchApp(company, m.subject, day, 0) : null);
+      const tApp = byThread[thread] || byFollow[thread];   // the application of this thread, or whose follow-up started it
+      let app = tApp || (MAIL_STATUS[m.kind] && m.kind !== 'דחייה' && company ? matchApp(company, m.subject, day, 0) : null);
       // a rejection in a thread that holds several applications: only the one whose job id / role is in the mail
-      if (app && m.kind === 'דחייה' && byThread[thread] === app) {
+      if (app && m.kind === 'דחייה' && tApp === app) {
         const text = low((m.subject || '') + ' ' + bodyOf()), named = rejectedRole_(bodyOf() + ' ' + (m.subject || ''));
         const inThread = apps.filter((a) => String(a.thread_id) === thread && a.status !== 'נדחה');
         const mentioned = inThread.find((a) => (String(a.job_id || '').length > 3 && text.indexOf(low(a.job_id)) >= 0) || (low(a.role).length > 4 && !/^לא צוין/.test(a.role) && text.indexOf(low(a.role)) >= 0));
@@ -251,7 +401,17 @@ function applyMailsToTracker_() {
       }
       let mk = m.kind;   // the mail kind after reading the text
       // an incoming reply of an unspecific kind in the thread of an application: the text decides
-      if (app && byThread[thread] === app && REPLY_GENERIC.indexOf(String(m.kind || '')) >= 0) mk = classifyReply_(m.subject, bodyOf()) || mk;
+      if (app && tApp === app && REPLY_GENERIC.indexOf(String(m.kind || '')) >= 0) mk = classifyReply_(m.subject, bodyOf()) || mk;
+      // still unclear: read the mail with ONE short Gemini call (at most MAIL_AI_MAX per run, cached); no budget or an error = the rule result stays
+      let aiText = '';
+      if (app && tApp === app && company && REPLY_GENERIC.indexOf(String(mk || '')) >= 0 && aiBudget.left > 0) {
+        const ai = classifyMailAi_(msg, m.subject, bodyOf(), aiBudget);
+        if (ai) {
+          aiText = ai.summary;
+          if (ai.kind === 'להשלים הגשה') { incomplete(app, aiText); return; }
+          if (MAIL_STATUS[ai.kind]) mk = ai.kind;
+        }
+      }
       if (!app && m.kind === 'דחייה' && company) {
         // a rejection must never be lost: link it by job number / role, else record the application as rejected
         const body = bodyOf();
@@ -262,7 +422,7 @@ function applyMailsToTracker_() {
           app = newApp(company, r.role, r.jobId, (CHANNELS.find(([re]) => re.test(dom)) || [null, 'אתר החברה'])[1], day, m, { note: 'נוסף אוטומטית מ-Gmail: הגיעה דחייה על משרה שלא הייתה ברשימה' });
         }
       }
-      const text = STRIP_PHONES(m.subject || '').slice(0, 200);
+      const text = aiText || STRIP_PHONES(m.subject || '').slice(0, 200);
       const event = (a, kind, state, action) => {
         appendRow_(E, { id: 'mail-' + msg, date: day, company: a.company, role: a.role, kind, text, link: m.link, action, mail_state: state, thread_id: thread, msg_id: msg });
         seenMsg.add(msg); out.events++;
@@ -293,11 +453,14 @@ function applyMailsToTracker_() {
 
       if (m.kind === 'אישור הגשה' && !app && company && !submitted.has(thread)) {
         // the application may be in the tracker already without this thread: the role is in the subject, or same company within 3 days
-        const near = matchApp(company, m.subject, day, 3);
+        let near = matchApp(company, m.subject, day, 3);
+        // a near application that already has its own confirmation thread is a different job (two jobs at the same company, 3 days apart)
+        if (near && near.thread_id && String(near.thread_id) !== thread && submitted.has(String(near.thread_id))) near = null;
         if (near) { if (!near.thread_id) updateRow_(A, near.id, { thread_id: thread }); near.thread_id = thread; byThread[thread] = near; event(near, 'הגשה', 'נקרא', false); submitted.add(thread); return; }
         const dom = String(m.from_domain || '').toLowerCase();
         const channel = (CHANNELS.find(([re]) => re.test(dom)) || [null, 'מייל'])[1];
-        const a = { id: slug_(company) + '-' + msg.slice(-6), company, role: roleFromSubject_(m.subject) || 'לא צוין', job_id: '', channel, applied: day, status: 'הוגש', last_update: day,
+        const co = cleanCompany_(company);
+        const a = { id: slug_(co) + '-' + msg.slice(-6), company: co, role: cleanRole_(roleFromSubject_(m.subject)) || 'לא צוין', job_id: '', channel, applied: day, status: 'הוגש', last_update: day,
           next_step: 'ממתין לתגובה', note: 'נוסף אוטומטית מ-Gmail', link: m.link, thread_id: thread, level: '', origin: /\.co\.il$/.test(dom) || /[֐-׿]/.test(company) ? 'ישראלית' : '',
           cv_version: '', followup_after: plusDays_(day, 10), followup_draft: '', followup_sent: '', direct_contact: '', direct_contact_note: '', relevant: '' };
         appendRow_(A, a); apps.push(a); byThread[thread] = a; out.added++;
@@ -317,7 +480,7 @@ const ALERT_DAYS = { 'ראיון': 2, 'מטלה': 3, 'הצעה': 2 };   // the d
 const ALERT_WORD = { 'ראיון': 'ראיון', 'מטלה': 'מטלה', 'הצעה': 'הצעת עבודה' };
 
 // "Thanks for applying for AI Engineer at Globex", "…for Junior Software Developerat Acme" (Comeet glues "at"),
-// "Thanks for Applying to the AI Engineer position at Skai" → { role, company }
+// "Thanks for Applying to the AI Engineer position at Umbrella" → { role, company }
 function jobFromSubject_(s) {
   const t = String(s || '').replace(/\s+/g, ' ').trim();
   const m = t.match(/applying (?:for|to) (?:the )?(.+?) position at (.+?)\s*[!.]?$/i) || t.match(/applying (?:for|to) (?:the )?(.+)at (\S.*?)\s*[!.]?$/i);
@@ -328,7 +491,7 @@ function jobFromSubject_(s) {
 const OUT_APPLY = /הגשת מועמדות|מועמדות למשרה|מועמדות לתפקיד|קורות חיים למשרה|קו"ח למשרה|application for|applying for|job application|\bCV\b.*(position|role)/i;
 function roleFromOwnSubject_(s) {
   const t = String(s || '').replace(/\s+/g, ' ').trim();
-  const m = t.match(/(?:למשרת|למשרה|לתפקיד|for(?: the)?(?: position of| role of)?)\s*[-–—:]?\s*(.+)$/i) || t.match(/\s[-–—:]\s(.+)$/);
+  const m = t.match(/(?:למשרת|למשרה|לתפקיד|\bfor\b(?: the)?(?: position of| role of)?)\s*[-–—:]?\s*(.+)$/i) || t.match(/\s[-–—:]\s(.+)$/);
   return m ? m[1].replace(/^[-–—:\s]+/, '').trim().slice(0, 60) : '';
 }
 // "…decided not to move forward for the JR1234567 Software Engineer - AI Solutions role at Example Corp" → { role, jobId }
@@ -341,11 +504,11 @@ function rejectedRole_(text) {
   return { role: role.slice(0, 60), jobId: id };
 }
 // a reply in the thread of an application, read by its text → 'דחייה' | 'ראיון' | 'בקשת פרטים' | '' (nothing clear)
-const REPLY_CLOSED = /no longer (?:available|open|accepting|relevant)|(?:position|role|job|vacancy)\b[^.]{0,40}\b(?:was|has been|been|is) (?:filled|closed|cancel+ed)|(?:position|role) (?:is )?filled|not (?:a )?relevant|isn'?t relevant|המשרה (?:אוישה|נסגרה|כבר לא|אינה|בוטלה)|אוישה|לא רלוונטי|לא נמצאה|לא זמינה|הסתיים תהליך/i;
+const REPLY_CLOSED = /no longer (?:available|open|accepting|relevant|current)|(?:is|are) not (?:available|relevant|current)(?: anymore)?|אינה אקטואלית|אינו אקטואלי|כבר (?:לא|אינה|אינו) (?:אקטואלי|רלוונטי)\w*|המשרה (?:כבר )?(?:אינה|לא) (?:אקטואלית|רלוונטית|פתוחה|זמינה)|(?:position|role|job|vacancy)\b[^.]{0,40}\b(?:was|has been|been|is) (?:filled|closed|cancel+ed)|(?:position|role) (?:is )?filled|not (?:a )?relevant|isn'?t relevant|המשרה (?:אוישה|נסגרה|כבר לא|אינה|בוטלה)|אוישה|לא רלוונטי|לא נמצאה|לא זמינה|הסתיים תהליך/i;
 const REPLY_INTERVIEW = /\binterview\b|invite you to (?:a )?(?:call|meeting|chat)|schedule (?:a )?(?:call|meeting|chat|time)|set up (?:a )?(?:call|time)|available for a (?:call|chat)|ראיון|שיחת היכרות|לתאם שיחה|נשמח לשוחח|זימון לשיחה/i;
 const REPLY_DETAILS = /portfolio|\bprojects?\b|\bgithub\b|\bcv\b|resume|more (?:details|information|about)|could you (?:please )?(?:send|share|provide|tell)|can you (?:please )?(?:send|share|provide|tell)|please (?:send|share|provide)|a few questions|questions for you|קורות חיים|קו"ח|פרויקט|פורטפוליו|פרטים נוספים|מידע נוסף|תוכל (?:לשלוח|לשתף|לספר)|תוכלי|שאלות|נשמח לדעת/i;
 function classifyReply_(subject, body) {
-  const t = String(subject || '') + '\n' + String(body || '').slice(0, 3000);
+  const t = String(subject || '') + '\n' + newMailText_(body).slice(0, 3000);
   if (REPLY_CLOSED.test(t)) return 'דחייה';
   if (REPLY_INTERVIEW.test(t)) return 'ראיון';
   if (REPLY_DETAILS.test(t)) return 'בקשת פרטים';
@@ -435,9 +598,31 @@ function ensureTask_(key, what, notes, at) {
   if (props.getProperty('task_' + key)) return false;
   const list = taskListId_();
   if (!list) return false;
-  Tasks.Tasks.insert({ title: what, notes, due: Utilities.formatDate(at, 'Asia/Jerusalem', 'yyyy-MM-dd') + 'T00:00:00.000Z' }, list);
-  props.setProperty('task_' + key, '1');
+  const made = Tasks.Tasks.insert({ title: what, notes, due: Utilities.formatDate(at, 'Asia/Jerusalem', 'yyyy-MM-dd') + 'T00:00:00.000Z' }, list);
+  props.setProperty('task_' + key, (made && made.id) ? String(made.id) : '1');   // the task id, so completeTask_ can tick it later
   return true;
+}
+/**
+ * Ticks (completes) the Google Task that ensureTask_ made for `key`: by the saved task id, or (older tasks, saved as '1')
+ * by its exact title. Does nothing when no task was made. Never throws. Returns true when a task was completed.
+ */
+function completeTask_(key, title) {
+  try {
+    if (typeof Tasks === 'undefined') return false;
+    const props = PropertiesService.getScriptProperties(), v = props.getProperty('task_' + key);
+    if (!v || v === 'done') return false;
+    const list = taskListId_(); if (!list) return false;
+    let id = v !== '1' ? v : '';
+    if (!id && title) {
+      const items = (Tasks.Tasks.list(list, { showCompleted: false, maxResults: 100 }) || {}).items || [];
+      const t = items.find((x) => x.status !== 'completed' && String(x.title || '').trim() === String(title).trim());
+      id = t ? t.id : '';
+    }
+    if (!id) return false;
+    Tasks.Tasks.patch({ status: 'completed' }, list, id);
+    props.setProperty('task_' + key, 'done');
+    return true;
+  } catch (e) { console.warn('complete task failed', e); return false; }
 }
 // alerts from before Google Tasks was enabled get their task now (still-open ones only)
 function backfillTasks_() {
@@ -483,6 +668,42 @@ function purgeBlocked_() {
   props.setProperty('purged_v', '1');
 }
 
+/** The same filters for every job source: '' = skip, else the fit ('מתאים מאוד' target role, 'מתאים' junior tech, 'אולי'). */
+function jobFit_(title, company) {
+  const t = (title || '').toLowerCase();
+  // the owner's target roles (TARGET_ROLES at the top)
+  const target = (profileRe_('תפקידי יעד (regex)') || TARGET_ROLES).test(title);   // the "פרופיל" tab may replace the rule
+  if (/senior|staff|principal|\blead\b|director|head of|\bvp\b|\bsr\b|phd|מנוסה|בכיר/.test(t)) return '';
+  if (profileTooExperienced_().test(title)) return '';   // asks for 2+ years of experience (the "פרופיל" tab may change the 2): never recommended
+  if (/manager|מנהל/.test(t) && !/product manager|מנהל.{0,3}מוצר/.test(t)) return '';          // product managers stay
+  if (/architect|ארכיטקט/.test(t) && !/solutions? architect|ארכיטקט.{0,3}פתרונות/.test(t)) return '';   // solutions architects stay
+  // CV filter: titles that name languages/areas the owner doesn't know are skipped
+  if ((profileRe_('מילים לדילוג בכותרת (regex)') || /{{SKIP_TITLE_WORDS_REGEX}}/i).test(title)) return '';
+  if (BLOCKED.test(company + ' ' + title)) return '';
+  return target ? 'מתאים מאוד' : JUNIOR_TECH.test(title) ? 'מתאים' : 'אולי';
+}
+
+// base domains (globex.com, initech.co.il) of companies that sent job mail in the last 60 days; never a mail service
+const MAIL_SERVICES = /^(?:gmail|googlemail|outlook|hotmail|live|yahoo|icloud|walla|linkedin|google|facebook|indeed)\./i;
+function baseDomain_(d) {
+  const p = String(d || '').toLowerCase().replace(/^.*@/, '').split('.').filter(Boolean);
+  if (p.length < 2) return '';
+  return (/^(?:co|ac|org|gov|net|com)$/.test(p[p.length - 2]) && p.length > 2 ? p.slice(-3) : p.slice(-2)).join('.');
+}
+function knownDomains_(sh) {
+  try {
+    const v = sh.getDataRange().getValues(), h = v[0].map(String), iD = h.indexOf('from_domain'), iK = h.indexOf('kind'), iT = h.indexOf('date'), iDir = h.indexOf('direction');
+    const cut = Utilities.formatDate(new Date(Date.now() - 60 * 864e5), 'Asia/Jerusalem', 'yyyy-MM-dd');
+    const out = new Set();
+    v.slice(1).forEach((r) => {
+      if (String(r[iDir]) !== 'נכנס' || String(r[iK]) === 'אחר' || String(r[iT]).slice(0, 10) < cut) return;
+      const b = baseDomain_(r[iD]);
+      if (b && !MAIL_SERVICES.test(b) && !SENDERS.some((x) => x.indexOf(b) >= 0) && !BLOCKED.test(b)) out.add(b);
+    });
+    return Array.from(out).slice(0, 60);
+  } catch (e) { console.warn('known domains', e); return []; }
+}
+
 function runFeedInner_(started, st, lookback) {
   let label = GmailApp.getUserLabelByName(LABEL) || GmailApp.createLabel(LABEL);
   const me = Session.getActiveUser().getEmail().toLowerCase();
@@ -490,7 +711,10 @@ function runFeedInner_(started, st, lookback) {
   // 1) job mail → "מיילים"
   const mails = sheet_('מיילים', ['msg_id', 'thread_id', 'date', 'kind', 'company', 'from_domain', 'subject', 'link', 'direction']);
   const have = seen_(mails, 1);
-  const q = `newer_than:${lookback} -in:spam -in:trash -subject:"${DIGEST_SUBJECT}" ((${SENDERS.map((s) => 'from:' + s).join(' OR ')}) OR subject:(${SUBJECT_WORDS.join(' OR ')}) OR label:"${LABEL}")`;
+  // every company that already wrote about an application is followed too (a real assessment invite had no
+  // job word in its subject, came from an address not in SENDERS, and was missed)
+  const knownDoms = knownDomains_(mails);
+  const q = `newer_than:${lookback} -in:spam -in:trash -subject:"${DIGEST_SUBJECT}" ((${SENDERS.concat(knownDoms).map((s) => 'from:' + s).join(' OR ')}) OR subject:(${SUBJECT_WORDS.join(' OR ')}) OR label:"${LABEL}")`;
   const sentQ = `newer_than:${lookback} in:sent -subject:"${DIGEST_SUBJECT}" subject:(קורות OR "קו״ח" OR CV OR resume OR מועמדות OR משרה OR application OR "follow up" OR פולואפ OR "job")`;
   const rows = [];
   [[q, 'נכנס'], [sentQ, 'יוצא']].forEach(([query, dir]) => {
@@ -535,7 +759,11 @@ function runFeedInner_(started, st, lookback) {
   const haveJobs = seen_(jobs, 1);
   const normT = (x) => String(x || '').toLowerCase().replace(/\(.*?\)|[-–|,.:;'"׳״]/g, ' ').replace(/\b(tel ?aviv|haifa|israel|raanana|herzliya|petah tikva|jerusalem)\b/g, '').replace(/\s+/g, ' ').trim();
   const haveKeys = new Set();
-  if (jobs.getLastRow() > 1) jobs.getRange(2, 3, jobs.getLastRow() - 1, 2).getValues().forEach((r) => haveKeys.add(normT(r[1]) + '|' + normT(r[0])));
+  const known = [], linkAdds = [];   // known: every job of the tab (+ this run's), for the cross-source duplicate check (Leads.gs: findDupJob_)
+  if (jobs.getLastRow() > 1) jobs.getRange(2, 1, jobs.getLastRow() - 1, 4).getValues().forEach((r) => {
+    haveKeys.add(normT(r[3]) + '|' + normT(r[2]));
+    known.push({ job_id: String(r[0]), seen: r[1] instanceof Date ? Utilities.formatDate(r[1], 'Asia/Jerusalem', 'yyyy-MM-dd') : String(r[1]), title: r[2], company: r[3] });
+  });
   const jrows = [];
   GmailApp.search(`newer_than:${lookback} in:anywhere from:(jobalerts-noreply@linkedin.com OR jobs-noreply@linkedin.com)`, 0, 30).forEach((th) => {
     th.getMessages().forEach((m) => {
@@ -552,27 +780,39 @@ function runFeedInner_(started, st, lookback) {
         if (ctx.length < 3) return;
         const [title, company, location] = ctx;
         if (/view job|linkedin|^http/i.test(title + company)) return;
-        const t = (title || '').toLowerCase();
-        // the owner's target roles (TARGET_ROLES at the top)
-        const target = (profileRe_('תפקידי יעד (regex)') || TARGET_ROLES).test(title);   // the "פרופיל" tab may replace the rule
-        if (/senior|staff|principal|\blead\b|director|head of|\bvp\b|\bsr\b|phd|מנוסה|בכיר/.test(t)) return;
-        if (profileTooExperienced_().test(title)) return;   // asks for 2+ years of experience (the "פרופיל" tab may change the 2): never recommended
-        if (/manager|מנהל/.test(t) && !/product manager|מנהל.{0,3}מוצר/.test(t)) return;          // product managers stay
-        if (/architect|ארכיטקט/.test(t) && !/solutions? architect|ארכיטקט.{0,3}פתרונות/.test(t)) return;   // solutions architects stay
-        // CV filter: titles that name languages/areas the owner doesn't know are skipped
-        if ((profileRe_('מילים לדילוג בכותרת (regex)') || /{{SKIP_TITLE_WORDS_REGEX}}/i).test(title)) return;
+        const fit = jobFit_(title, company);   // Code.gs: the same filters for every source
+        if (!fit) return;
         const key = normT(company) + '|' + normT(title);
         if (haveKeys.has(key)) return;                 // same job again (other LinkedIn id) — keep one
-        if (BLOCKED.test(company + ' ' + title)) return;
-        // the five target roles are the strongest fit; general junior roles in software and AI are a fit too
-        const fit = target ? 'מתאים מאוד' : JUNIOR_TECH.test(title) ? 'מתאים' : 'אולי';
+        const seenDay = Utilities.formatDate(m.getDate(), 'Asia/Jerusalem', 'yyyy-MM-dd');
+        const dup = findDupJob_(known, { company, title, seen: seenDay });   // the same job already came from another board: one lead, both links
+        if (dup) { linkAdds.push({ jobId: dup.job_id, link: 'https://www.linkedin.com/jobs/view/' + mm[1] + '/' }); haveJobs.add(mm[1]); return; }
+        known.push({ job_id: mm[1], seen: seenDay, title, company });
         haveKeys.add(key);
         jrows.push([mm[1], Utilities.formatDate(m.getDate(), 'Asia/Jerusalem', 'yyyy-MM-dd'), title, company, location, fit, 'https://www.linkedin.com/jobs/view/' + mm[1] + '/', 'https://mail.google.com/mail/u/0/#all/' + th.getId()].map(safeCell_));
         haveJobs.add(mm[1]);
       });
     });
   });
+  // 2b) AllJobs / Drushim / JobMaster alerts → the same tab, the same filters; a job already known (same company + similar title, 14 days) only adds its link
+  try {
+    GmailApp.search(`newer_than:${lookback} in:anywhere from:(${JOB_BOARD_SENDERS.join(' OR ')})`, 0, 30).forEach((th) => th.getMessages().forEach((m) => { try {
+      const day = Utilities.formatDate(m.getDate(), 'Asia/Jerusalem', 'yyyy-MM-dd');
+      parseJobAlert_(m.getBody(), m.getPlainBody()).forEach((j) => {
+        if (haveJobs.has(j.jobId)) return;
+        haveJobs.add(j.jobId);
+        const fit = jobFit_(j.title, j.company);
+        if (!fit) return;
+        const dup = findDupJob_(known, { company: j.company, title: j.title, seen: day });
+        if (dup) { linkAdds.push({ jobId: dup.job_id, link: j.link }); return; }
+        known.push({ job_id: j.jobId, seen: day, title: j.title, company: j.company });
+        haveKeys.add(normT(j.company) + '|' + normT(j.title));
+        jrows.push([j.jobId, day, j.title, j.company, j.location, fit, j.link, 'https://mail.google.com/mail/u/0/#all/' + th.getId()].map(safeCell_));
+      });
+    } catch (e) { console.warn('board alert skipped', e); } }));
+  } catch (e) { console.warn('job boards failed', e); }
   if (jrows.length) jobs.getRange(jobs.getLastRow() + 1, 1, jrows.length, jrows[0].length).setValues(jrows);
+  try { addJobLinks_(linkAdds); } catch (e) { console.warn('job links failed', e); }   // after the rows exist: a new copy can be a duplicate of a row of this very run
 
   // 3) status
   st.getRange(2, 1, 1, 5).setValues([[Utilities.formatDate(started, 'Asia/Jerusalem', 'yyyy-MM-dd HH:mm'), rows.length, jrows.length, Math.round((new Date() - started) / 1000), '']]);

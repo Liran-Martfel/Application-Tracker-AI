@@ -132,51 +132,58 @@ function weeklySummary() {
 }
 
 /**
- * "What works": which kinds of roles and which channels move forward, from the applications themselves (no Gemini).
- * Counts applications sent 60 to 7 days ago (newer ones had no time to get an answer). Moved forward = any status but
- * "הוגש" and "נדחה". Says something only when there is enough to compare (5+ applications, a group of 3+).
+ * "Where you get answers" (Friday summary, no Gemini): response rates by role type (target / junior / other), channel,
+ * CV version and company origin, from applications sent 14 to 60 days ago (newer ones had no time to get an answer).
+ * Answered = any status but "הוגש" and "נדחה". Says something only with 5+ applications and groups of 3+. Shows the best and
+ * the weakest group with counts, and ONE recommendation built from a template.
  */
-const INSIGHT_ROLES = [
-  ['Solutions / Integration', /solution|integration|architect|pre-?sales|implementation|אינטגרציה|פתרונות/i],
-  ['AI / ML', /\b(ai|ml|llm|genai|machine learning|deep learning|data scien\w*|nlp|computer vision)\b|בינה מלאכותית|למידת מכונה/i],
-  ['פיתוח תוכנה', /develop|engineer|programmer|python|backend|full.?stack|software|מפתח|פיתוח|מהנדס/i],
-  ['דאטה ואנליזה', /analyst|analytics|\bbi\b|data|אנליסט|נתונים/i],
-  ['מוצר', /product|מוצר/i]
-];
+const INSIGHT_TARGET = /solution|integration|architect|pre-?sales|implementation|\b(ai|ml|llm|genai)\b|machine learning|product|אינטגרציה|פתרונות|בינה מלאכותית|מוצר/i;
+const INSIGHT_JUNIOR = /junior|\bjr\b|entry[\s-]?level|graduate|new[\s-]?grad|ג['׳]?ו?ניור|מתחיל|בוגר/i;
+function insightChannel_(c) {
+  c = String(c || '').trim();
+  if (!c) return '';
+  if (/linkedin/i.test(c)) return 'LinkedIn';
+  if (/הפני|referral|עובד/i.test(c)) return 'הפניה מעובד';
+  if (/אתר החברה|career|company site/i.test(c)) return 'אתר החברה';
+  if (/^מייל|mail|ישיר/i.test(c)) return 'מייל ישיר';
+  return 'אתרי משרות';
+}
 function weeklyInsight_(apps, today) {
   const ago = (n) => { const d = new Date(today + 'T12:00:00'); d.setDate(d.getDate() - n); return Utilities.formatDate(d, 'Asia/Jerusalem', 'yyyy-MM-dd'); };
-  const from = ago(60), to = ago(7);
+  const from = ago(60), to = ago(14);
   const rows = (apps || []).filter((a) => a.applied && a.applied.slice(0, 10) >= from && a.applied.slice(0, 10) <= to && !BLOCKED.test(String(a.company || '')));
   if (rows.length < 5) return [];
   const moved = (a) => a.status && a.status !== 'הוגש' && a.status !== 'נדחה';
-  const group = (keyOf) => {
+  const dims = [
+    ['ערוץ', (a) => insightChannel_(a.channel)],
+    ['סוג תפקיד', (a) => { const t = String(a.role || '') + ' ' + String(a.level || ''); return INSIGHT_JUNIOR.test(t) ? 'תפקידי ג׳וניור' : INSIGHT_TARGET.test(t) ? 'תפקידי יעד' : 'תפקידים אחרים'; }],
+    ['קורות חיים', (a) => (String(a.cv_version || '').trim() ? 'קורות חיים מותאמים' : 'קורות חיים רגילים')],
+    ['מקור החברה', (a) => String(a.origin || '').trim()]
+  ];
+  const groups = [];
+  dims.forEach((d) => {
     const g = {};
-    rows.forEach((a) => { const k = keyOf(a); if (!k) return; g[k] = g[k] || { n: 0, up: 0 }; g[k].n++; if (moved(a)) g[k].up++; });
-    return Object.keys(g).map((k) => ({ k: k, n: g[k].n, up: g[k].up, rate: g[k].up / g[k].n })).filter((x) => x.n >= 3);
-  };
-  const roleOf = (a) => { const t = String(a.role || ''); for (let i = 0; i < INSIGHT_ROLES.length; i++) if (INSIGHT_ROLES[i][1].test(t)) return INSIGHT_ROLES[i][0]; return 'אחר'; };
-  const say = (x) => x.k + ': ' + x.up + ' מתוך ' + x.n + ' התקדמו';
-  const out = [];
-  const roles = group(roleOf).sort((a, b) => b.rate - a.rate || b.n - a.n);
-  if (roles.length >= 2 && roles[0].rate > roles[roles.length - 1].rate) {
-    out.push('💡 *מה עובד* (הגשות של החודשיים האחרונים)');
-    out.push('• הכי טוב: ' + say(roles[0]));
-    const low = roles[roles.length - 1];
-    out.push('• הכי חלש: ' + say(low) + (low.up === 0 ? '. אולי כדאי להתאים את קורות החיים לסוג הזה, או להתמקד בראשון' : ''));
-  }
-  const chans = group((a) => String(a.channel || '').trim()).sort((a, b) => b.rate - a.rate || b.n - a.n);
-  if (chans.length >= 2 && chans[0].rate > chans[chans.length - 1].rate) {
-    if (!out.length) out.push('💡 *מה עובד* (הגשות של החודשיים האחרונים)');
-    out.push('• הערוץ שהכי עובד: ' + say(chans[0]));
-  }
-  // does tailoring pay off? cv_version is filled when the tailored CV file is saved for that application (Api.gs save_cv)
-  const cvs = group((a) => (String(a.cv_version || '').trim() ? 'קורות חיים מותאמים למשרה' : 'קורות חיים רגילים'))
-    .sort((a, b) => b.rate - a.rate || b.n - a.n);
-  if (cvs.length >= 2 && cvs[0].rate > cvs[cvs.length - 1].rate) {
-    if (!out.length) out.push('💡 *מה עובד* (הגשות של החודשיים האחרונים)');
-    out.push('• ' + say(cvs[0]) + ' · ' + say(cvs[cvs.length - 1]));
-  }
-  return out;
+    rows.forEach((a) => { const k = d[1](a); if (!k) return; g[k] = g[k] || { n: 0, up: 0 }; g[k].n++; if (moved(a)) g[k].up++; });
+    Object.keys(g).forEach((k) => { if (g[k].n >= 3) groups.push({ dim: d[0], k: k, n: g[k].n, up: g[k].up, rate: g[k].up / g[k].n }); });
+  });
+  const sorted = groups.slice().sort((a, b) => b.rate - a.rate || b.n - a.n);
+  if (sorted.length < 2) return [];
+  const best = sorted[0], low = sorted[sorted.length - 1];
+  if (best.rate <= low.rate) return [];
+  const pct = (x) => Math.round(x.rate * 100) + '%';
+  const say = (x) => x.k + ' (' + x.dim + '): ' + x.up + ' מתוך ' + x.n + ' ענו (' + pct(x) + ')';
+  // the weakest group of the same kind as the best one, for the sentence
+  const peer = sorted.filter((x) => x.dim === best.dim && x !== best).pop();
+  const vs = peer && peer.rate < best.rate ? peer : low;
+  let tip = best.k + ' קיבלו תשובה ב-' + pct(best) + ' מול ' + pct(vs) + ' ב' + (/^[A-Za-z]/.test(vs.k) ? '-' : '') + vs.k;
+  if (best.dim === 'ערוץ' && best.k === 'הפניה מעובד') {
+    const open = rows.concat(apps || []).filter((a) => a.status === 'הוגש' && a.company && !BLOCKED.test(String(a.company)))[0];
+    tip += ' — כדאי לחפש הפניות' + (open ? ' ל-' + open.company : '');
+  } else if (best.dim === 'ערוץ') tip += ' — כדאי להגיש יותר דרך ' + best.k;
+  else if (best.dim === 'קורות חיים') tip += ' — כדאי להתאים את קורות החיים לכל הגשה';
+  else if (best.dim === 'סוג תפקיד') tip += ' — כדאי למקד את ההגשות בסוג הזה';
+  else tip += ' — כדאי להגיש יותר לחברות כאלה';
+  return ['💡 *איפה מקבלים תשובות* (הגשות מלפני 14 עד 60 יום)', '• הכי טוב: ' + say(best), '• הכי חלש: ' + say(low), '• ' + tip];
 }
 
 /** The evening Telegram message, sent by sendDigest with the email. counts = the numbers the digest already computed. */

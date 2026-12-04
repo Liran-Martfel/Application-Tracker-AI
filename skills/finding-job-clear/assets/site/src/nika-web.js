@@ -47,7 +47,8 @@ export async function nikaWeb(req, env, ctx, d, path) {
   const say = (reply, extra = {}) => out({ ok: true, reply, proposals: [], ...extra });
   // the same commands as on Telegram
   if (/^\/(start|help)\b/.test(text)) return say(HELP);
-  if (/^\/new\b/.test(text)) { await b.forget(); return say('התחלנו שיחה חדשה ✨'); }
+  if (/^\/new\b/.test(text)) { await b.forget(); await b.setFlag('practice_en', null); return say('התחלנו שיחה חדשה ✨'); }
+  if (/^\/voice\b/.test(text)) return say('תשובה בקול זה רק בטלגרם: /voice on שם.');
   if (/^\/reminders\b/.test(text)) {
     const up = await b.upcoming(Date.now());
     return say(up.length ? '*⏰ התזכורות הקרובות*\n' + up.map((r) => `• ${ilTime(new Date(r.due))} · ${r.text}`).join('\n') : 'אין תזכורות פתוחות.');

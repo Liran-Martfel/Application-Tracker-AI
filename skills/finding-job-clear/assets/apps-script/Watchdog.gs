@@ -70,3 +70,76 @@ function backupSheet_() {
     return true;
   } catch (e) { console.warn('backup failed', e); return false; }
 }
+
+/* ===== weekly data-quality check (Sunday 09:00): reports only, changes nothing ===== */
+const QUALITY_TOP = 5;
+const QUALITY_FN = 'weeklyDataQuality';
+const noRole_ = (r) => !String(r || '').trim() || /^לא צוין/.test(String(r).trim());
+
+/** { dups, roles, orphans, leads }: each a list of short Hebrew lines. */
+function dataQuality_() {
+  const A = API_TABS.applications.name;
+  const apps = readTab_(A).filter((a) => a.id && !BLOCKED.test(a.company + ' ' + a.role));
+  const out = { dups: [], roles: [], orphans: [], leads: [] };
+  // 1) the same company + role, or the same thread, twice
+  const groups = {};
+  apps.forEach((a) => {
+    if (!noRole_(a.role)) (groups['r|' + slug_(a.company) + '|' + slug_(a.role)] = groups['r|' + slug_(a.company) + '|' + slug_(a.role)] || []).push(a);
+    if (a.thread_id) (groups['t|' + a.thread_id] = groups['t|' + a.thread_id] || []).push(a);
+  });
+  const seen = new Set();
+  Object.keys(groups).filter((k) => groups[k].length > 1).forEach((k) => {
+    const sig = groups[k].map((a) => a.id).sort().join(',');
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    out.dups.push('כפילות: ' + groups[k][0].company + (noRole_(groups[k][0].role) ? '' : ' – ' + groups[k][0].role) + ' (' + groups[k].length + ' שורות' + (k[0] === 't' ? ', אותו שרשור' : '') + ')');
+  });
+  // 2) a missing role that a mail subject of the application's thread names (reported, never filled)
+  const bySubject = {};
+  readTab_('מיילים').forEach((m) => { if (m.thread_id && m.subject) (bySubject[String(m.thread_id)] = bySubject[String(m.thread_id)] || []).push(String(m.subject)); });
+  apps.filter((a) => noRole_(a.role)).forEach((a) => {
+    const subs = [a.thread_id, a.followup_thread].filter(Boolean).reduce((l, t) => l.concat(bySubject[String(t)] || []), []);
+    const cand = subs.map((s) => (typeof roleFromSubject_ === 'function' && roleFromSubject_(s)) || (typeof roleFromOwnSubject_ === 'function' && roleFromOwnSubject_(s)) || '').find(Boolean);
+    if (cand) out.roles.push('תפקיד חסר: ' + a.company + ' ← "' + cand + '" (מהנושא)');
+  });
+  // 3) an event whose application is not in the list
+  const threads = new Set(), companies = new Set();
+  apps.forEach((a) => { [a.thread_id, a.followup_thread].filter(Boolean).forEach((t) => threads.add(String(t))); companies.add(slug_(a.company)); });
+  readTab_(API_TABS.events.name).filter((e) => e.id && e.company && !BLOCKED.test(e.company + ' ' + e.role)).forEach((e) => {
+    if ((e.thread_id && threads.has(String(e.thread_id))) || companies.has(slug_(e.company))) return;
+    out.orphans.push('אירוע בלי הגשה: ' + e.company + (e.kind ? ' (' + e.kind + ')' : ''));
+  });
+  // 4) a lead that is still open but has no usable link
+  readTab_(API_TABS.job_leads.name).filter((r) => r.id && !/הוגש|לא רלוונטי/.test(String(r.status || '')) && !BLOCKED.test(r.company + ' ' + r.role)).forEach((r) => {
+    if (!/^https?:\/\/[^\s/]+\.[^\s/]+/.test(String(r.link || '').trim())) out.leads.push('משרה בלי קישור תקין: ' + r.company + ' – ' + r.role);
+  });
+  return out;
+}
+
+/** Weekly: ONE short Telegram message with the counts, the top 5 items and the dashboard link. Nothing found = nothing sent. */
+function weeklyDataQuality() {
+  const q = dataQuality_();
+  const total = q.dups.length + q.roles.length + q.orphans.length + q.leads.length;
+  if (!total) { console.log('data quality: clean'); return { total: 0, sent: false }; }
+  const top = [].concat(q.dups, q.roles, q.orphans, q.leads).slice(0, QUALITY_TOP).map((l) => '• ' + String(l).replace(/\*/g, ''));
+  const text = ['*בדיקת נתונים שבועית*',
+    'כפילויות: ' + q.dups.length + ' · תפקיד חסר: ' + q.roles.length + ' · אירועים בלי הגשה: ' + q.orphans.length + ' · משרות בלי קישור: ' + q.leads.length,
+    ...top, total > top.length ? '…ועוד ' + (total - top.length) : '', 'לא שיניתי כלום. לבדיקה: ' + DASHBOARD].filter(Boolean).join('\n');
+  const sent = typeof tgSend_ === 'function' ? tgSend_(text) : false;
+  return { total, sent };
+}
+
+/** Sunday 09:00 trigger (replaces an old one). */
+function setupDataQuality() {
+  ScriptApp.getProjectTriggers().forEach((t) => { if (t.getHandlerFunction() === QUALITY_FN) ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger(QUALITY_FN).timeBased().onWeekDay(ScriptApp.WeekDay.SUNDAY).atHour(9).nearMinute(0).inTimezone('Asia/Jerusalem').create();
+  PropertiesService.getScriptProperties().setProperty('quality_trigger_v1', '1');
+}
+/** From runFeed: the weekly trigger is made once by itself if it is missing (guarded by a Script Property, so a deliberate delete stays deleted). */
+function ensureQualityTrigger_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('quality_trigger_v1') === '1') return false;
+  if (ScriptApp.getProjectTriggers().some((t) => t.getHandlerFunction() === QUALITY_FN)) { props.setProperty('quality_trigger_v1', '1'); return false; }
+  setupDataQuality();
+  return true;
+}

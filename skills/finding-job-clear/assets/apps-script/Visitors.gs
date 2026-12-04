@@ -72,6 +72,7 @@ function setupAll() {
   if (typeof morningBrief === 'function' && !has('morningBrief')) { ScriptApp.newTrigger('morningBrief').timeBased().everyDays(1).atHour(TG_MORNING_HOUR).nearMinute(0).inTimezone('Asia/Jerusalem').create(); }
   if (typeof morningBrief === 'function') log.push('✅ עדכון בוקר כל יום ב-0' + TG_MORNING_HOUR + ':00 (טלגרם)');
   try { setupWatchdog(); log.push('✅ השומר פעיל (כל 3 שעות)'); } catch (e) { log.push('❌ השומר: ' + e.message); }
+  try { setupDataQuality(); log.push('✅ בדיקת נתונים שבועית בימי ראשון ב-09:00 (טלגרם)'); } catch (e) { log.push('❌ בדיקת הנתונים: ' + e.message); }
   try { runFeed(); log.push('✅ runFeed רץ'); } catch (e) { log.push('❌ runFeed: ' + e.message); }
   if (typeof pushActive_ === 'function') log.push(pushActive_() ? '✅ האתר וניקה מקבלים את הנתונים מיד בסוף כל ריצה' : '❌ העדכון המיידי לאתר נכשל: כדאי לבדוק ש-API_TOKEN זהה ל-APPS_SCRIPT_TOKEN באתר');
   const props = PropertiesService.getScriptProperties();

@@ -6,7 +6,7 @@
  */
 const API_TZ = 'Asia/Jerusalem';
 const API_TABS = {
-  applications: { name: 'הגשות', cols: ['id', 'company', 'role', 'job_id', 'channel', 'applied', 'status', 'last_update', 'next_step', 'note', 'link', 'thread_id', 'level', 'origin', 'cv_version', 'followup_after', 'followup_draft', 'followup_sent', 'direct_contact', 'direct_contact_note', 'relevant', 'cv_link'] },
+  applications: { name: 'הגשות', cols: ['id', 'company', 'role', 'job_id', 'channel', 'applied', 'status', 'last_update', 'next_step', 'note', 'link', 'thread_id', 'level', 'origin', 'cv_version', 'followup_after', 'followup_draft', 'followup_sent', 'direct_contact', 'direct_contact_note', 'relevant', 'cv_link', 'followup_thread'] },
   events: { name: 'אירועים', cols: ['id', 'date', 'company', 'role', 'kind', 'text', 'link', 'action', 'mail_state', 'thread_id', 'msg_id'] },
   prep: { name: 'הכנה', cols: ['id', 'app_id', 'company', 'role', 'created', 'stage', 'about', 'questions', 'todo', 'link', 'thread_id'] },
   job_leads: { name: 'משרות מומלצות', cols: ['id', 'company', 'role', 'seen', 'fit', 'why', 'origin', 'location', 'status', 'about', 'role_desc', 'link', 'mail_link', 'source'] },
@@ -146,6 +146,26 @@ function data_() {
   });
 }
 
+// ---------- reads for the site: the calendar (Nika) and today's Gemini use (the dashboard meter) ----------
+/** The next `days` (1-14, default 7) days of the default calendar. Read only; phone numbers are stripped from the text. */
+function calendarEvents_(body) {
+  const days = Math.min(14, Math.max(1, Math.floor(Number(body && body.days)) || 7));
+  const from = new Date(), to = new Date(from.getTime() + days * 864e5);
+  const iso = (d) => (d && d.toISOString ? d.toISOString() : '');
+  const noPhone = (t) => String(t || '').replace(/\+?\d[\d\s\-().]{7,}\d/g, '').replace(/\s+/g, ' ').trim();
+  const events = CalendarApp.getDefaultCalendar().getEvents(from, to).map((e) => {
+    let link = '';
+    try { link = (e.getHtmlLink && e.getHtmlLink()) || ''; } catch (err) { link = ''; }
+    return { title: String(e.getTitle() || ''), start: iso(e.getStartTime()), end: iso(e.getEndTime()), location: String(e.getLocation() || ''),
+      description: noPhone(e.getDescription()).slice(0, 300), link: link };
+  });
+  return { ok: true, events: events };
+}
+function usage_() {
+  const day = Utilities.formatDate(new Date(), 'Asia/Jerusalem', 'yyyy-MM-dd');
+  return { ok: true, gemini_today: Number(PropertiesService.getScriptProperties().getProperty('ai_used_' + day) || 0), gemini_cap: AI_DAILY_MAX };
+}
+
 // ---------- POST: changes the user approved on the site ----------
 const API_MAX_BODY = 500000;   // the largest call is save_cv (a Word file of up to 300 KB as base64)
 function doPost(e) {
@@ -156,6 +176,11 @@ function doPost(e) {
   if (!authed_(body.token)) return json_({ ok: false, error: 'unauthorized' });
   if (body.action === 'data') return data_();   // a read: no lock needed
   if (body.action === 'task_state') return json_(nikaTaskState_(body));   // Push.gs: a read of Google Tasks, no lock
+  if (body.action === 'calendar_events') { try { return json_(calendarEvents_(body)); } catch (err) { return json_({ ok: false, error: 'calendar error' }); } }   // a read of the default calendar, no lock
+  if (body.action === 'usage') return json_(usage_());   // today's Gemini count of this script, no lock
+  if (body.action === 'search_mail' || body.action === 'read_thread') {   // Nika's read-only look into Gmail: nothing is changed, no lock
+    try { return json_(body.action === 'search_mail' ? searchMail_(body) : readThread_(body)); } catch (err) { return json_({ ok: false, error: 'mail error' }); }   // never the mail text in an error
+  }
   const lock = LockService.getScriptLock();
   if (body.action === 'run_feed') {   // runs the hourly feed now; it takes its own locks, so it must not hold this one
     try { return json_(act_(body)); } catch (err) { return json_({ ok: false, error: String(err && err.message || err) }); }
@@ -223,6 +248,7 @@ function act_(b) {
         status: API_STATUSES.indexOf(b.status) >= 0 ? b.status : 'הוגש', last_update: t, next_step: 'ממתין לתגובה', note: clean_(b.note || 'נוסף מהאתר'),
         link: clean_(b.link || ''), followup_after: plusDays_(applied, 10), relevant: '' });
       appendRow_(E, { id: 'site-' + Date.now().toString(36), date: applied, company: clean_(b.company), role: clean_(b.role), kind: 'הגשה', text: 'הגשה (נוספה מהאתר)', link: clean_(b.link || ''), action: false, mail_state: 'נשלח ממך', thread_id: '', msg_id: '' });
+      try { markLeadsApplied_(b.company, b.role, b.job_id); } catch (e) { console.warn('lead apply', e); }   // Leads.gs: the lead is 'הוגש', its task ticked
       return { ok: true, id };
     }
     case 'add_event': {
@@ -247,15 +273,38 @@ function act_(b) {
       if (!b.id) return { ok: false, error: 'missing id' };
       const sh = sheetOf_(L); const row = findRow_(sh, b.id);
       if (row < 0) return { ok: false, error: 'not found' };
-      sh.deleteRow(row);
-      return { ok: true, id: b.id };
+      // kept, not deleted: the lead goes to 'לא רלוונטי' with the reason, so the history stays; its Google Task is ticked
+      const lead = readTab_(L).filter((r) => String(r.id) === String(b.id))[0] || {};
+      const d = t.split('-'), reason = clean_(b.reason || 'הוסרה מהרשימה').replace(/\s+/g, ' ').trim().slice(0, 120);
+      updateRow_(L, b.id, { status: 'לא רלוונטי', why: reason + ' (' + d[2] + '.' + d[1] + ')' });
+      completeLeadTask_(lead.id ? lead : { id: b.id });
+      return { ok: true, id: b.id, status: 'לא רלוונטי' };
     }
+    case 'delete_draft':   // Gmail drafts of an application's thread(s); only after the owner's approval
+      return deleteDraft_(b);
     case 'create_draft': {
       const to = String(b.to || '').trim();
       if (to && (/[,;<>"\s]/.test(to) || !/^[^@]+@[^@]+\.[^@]+$/.test(to))) return { ok: false, error: 'bad address' };
       if (!b.subject && !b.body) return { ok: false, error: 'empty draft' };
-      const d = GmailApp.createDraft(to, String(b.subject || '').slice(0, 300), String(b.body || '').slice(0, 10000));
-      return { ok: true, draft_id: d.getId(), url: 'https://mail.google.com/mail/#drafts' };
+      const subj = String(b.subject || '').slice(0, 300), text = String(b.body || '').slice(0, 10000);
+      // optional thread_id: a reply inside that thread, only when `to` is the sender of one of its messages
+      if (b.thread_id && to) {
+        let msg = null;
+        try {
+          const th = GmailApp.getThreadById(String(b.thread_id));
+          const msgs = th ? th.getMessages() : [];
+          for (let i = msgs.length - 1; i >= 0 && !msg; i--) {
+            const m = /<([^>]+)>/.exec(String(msgs[i].getFrom())); const from = (m ? m[1] : String(msgs[i].getFrom())).trim().toLowerCase();
+            if (from === to.toLowerCase()) msg = msgs[i];
+          }
+          if (msg) {
+            const rd = subj ? msg.createDraftReply(text, { subject: subj }) : msg.createDraftReply(text);
+            return { ok: true, draft_id: rd.getId(), draft_link: 'https://mail.google.com/mail/#drafts', url: 'https://mail.google.com/mail/#drafts', in_thread: true };
+          }
+        } catch (e) { /* unknown thread or reply failed: fall back to a standalone draft */ }
+      }
+      const d = GmailApp.createDraft(to, subj, text);
+      return { ok: true, draft_id: d.getId(), draft_link: 'https://mail.google.com/mail/#drafts', url: 'https://mail.google.com/mail/#drafts', in_thread: false };
     }
     case 'save_cv':   // the tailored CV file from the dashboard → Drive, linked to the application
       return saveCv_(b);
@@ -264,6 +313,101 @@ function act_(b) {
     default:
       return { ok: false, error: 'unknown action' };
   }
+}
+
+// ---------- search_mail / read_thread: Nika reads the owner's Gmail, read-only ----------
+const MAIL_DAYS = 60, MAIL_TEXT = 1200;
+/**
+ * A safe Gmail search from free text. Allowed: words, "quoted phrases", from:x, subject:x (or subject:"…"),
+ * newer_than:Nd (N ≤ 60). Everything else (other operators, label:, in:, OR, braces, -) is dropped. Always limited
+ * to the last 60 days, without spam and trash. Returns '' when nothing usable is left.
+ */
+function mailQuery_(query) {
+  const src = String(query == null ? '' : query).slice(0, 300);
+  const WORD = '[\\p{L}\\p{N}._@\'-]{1,60}';
+  const re = new RegExp('newer_than:(\\d{1,3})d|(?:(from|subject):)?(?:"([^"]{1,80})"|(' + WORD + '))', 'gu');
+  const parts = []; let days = MAIL_DAYS, m;
+  while ((m = re.exec(src)) && parts.length < 8) {
+    if (m[1]) { days = Math.max(1, Math.min(MAIL_DAYS, Number(m[1]))); continue; }
+    // a bare word that is a boolean, an exclusion (-x) or an operator name (label:, in:, has:, to:…) is not searched
+    if (!m[2] && m[4] && (/^(?:OR|AND|NOT|AROUND)$/.test(m[4]) || /^-/.test(m[4]) || src.charAt(re.lastIndex) === ':')) continue;
+    const body = (m[3] != null ? m[3] : m[4]).replace(/["\\]/g, '').replace(/^-+/, '').trim();
+    if (!body) continue;
+    const val = m[3] != null || /\s/.test(body) ? '"' + body + '"' : body;
+    parts.push(m[2] ? m[2] + ':' + val : val);
+  }
+  if (!parts.length) return '';
+  return parts.join(' ') + ' newer_than:' + days + 'd -in:spam -in:trash';
+}
+/** The new text of a mail as plain text: quoted lines and the "On … wrote" tail removed, phone numbers stripped, ~1200 characters. */
+function mailText_(body) {
+  const keep = [];
+  for (const l of String(body || '').replace(/\r/g, '').split('\n')) {
+    if (/^\s*>/.test(l) || /^\s*On\b.*\bwrote:?\s*$/i.test(l) || /^\s*בתאריך.*כתב/.test(l) || /^\s*-{2,}\s*(?:Original Message|Forwarded)/i.test(l) || /^\s*(?:From|מאת):\s.*@/.test(l)) break;
+    keep.push(l);
+  }
+  return STRIP_PHONES(keep.join('\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()).slice(0, MAIL_TEXT);
+}
+function mailView_(msg) {
+  const from = String(msg.getFrom() || '');
+  const name = from.replace(/<[^>]*>/, '').replace(/^["'\s]+|["'\s]+$/g, '').slice(0, 80);
+  return { date: Utilities.formatDate(msg.getDate(), API_TZ, 'yyyy-MM-dd HH:mm'), from: senderEmail_(from), from_name: STRIP_PHONES(name), text: mailText_(msg.getPlainBody()) };
+}
+function isMine_(msg) {
+  const me = String(Session.getActiveUser().getEmail() || '').toLowerCase();
+  return !!me && senderEmail_(msg.getFrom()) === me;
+}
+/** b: { query, max }. For each thread (max 5): the last message NOT written by the owner (a thread that is only their own sent mail has no text). */
+function searchMail_(b) {
+  const q = mailQuery_(b.query);
+  if (!q) return { ok: false, error: 'bad query' };
+  const max = Math.max(1, Math.min(5, Number(b.max) || 3));
+  const out = [];
+  GmailApp.search(q, 0, max * 2).forEach((th) => {
+    if (out.length >= max) return;
+    const msgs = th.getMessages();
+    if (!msgs.length) return;
+    const last = msgs[msgs.length - 1], theirs = msgs.filter((m) => !isMine_(m)).pop();
+    const subject = String(th.getFirstMessageSubject() || '').slice(0, 200);
+    const v = theirs ? mailView_(theirs) : { date: Utilities.formatDate(last.getDate(), API_TZ, 'yyyy-MM-dd HH:mm'), from: senderEmail_(last.getFrom()), from_name: '', text: '' };
+    if (BLOCKED.test(subject + ' ' + v.from + ' ' + v.from_name + ' ' + v.text)) return;
+    out.push({ thread_id: th.getId(), date: v.date, from: v.from, from_name: v.from_name, subject, text: v.text, own_last: !theirs ? true : isMine_(last) });
+  });
+  return { ok: true, threads: out };
+}
+/** b: { thread_id }. The last 3 messages, each trimmed the same way (the owner's own ones included: he asked about this thread). */
+function readThread_(b) {
+  const id = String(b.thread_id || '');
+  if (!/^[0-9a-zA-Z]{8,40}$/.test(id)) return { ok: false, error: 'bad thread' };
+  const th = GmailApp.getThreadById(id);
+  if (!th) return { ok: false, error: 'not found' };
+  const subject = String(th.getFirstMessageSubject() || '').slice(0, 200);
+  const msgs = th.getMessages().slice(-3).map((m) => ({ ...mailView_(m), mine: isMine_(m) }));
+  if (BLOCKED.test(subject + ' ' + msgs.map((m) => m.from + ' ' + m.from_name + ' ' + m.text).join(' '))) return { ok: false, error: 'not found' };
+  return { ok: true, thread_id: id, subject, messages: msgs };
+}
+
+// ---------- delete_draft: the Gmail drafts that belong to one application ----------
+/** b: { id } (or { company, role }). Deletes the drafts in the application's threads (thread_id, followup_thread, the follow-up draft's link). */
+function deleteDraft_(b) {
+  const A = API_TABS.applications.name, apps = readTab_(A);
+  const app = apps.filter((a) => b.id && String(a.id) === String(b.id))[0] ||
+    (!b.id && b.company ? apps.filter((a) => slug_(a.company) === slug_(b.company) && (!b.role || slug_(a.role) === slug_(b.role)))[0] : null);
+  if (!app) return { ok: false, error: 'not found' };
+  const threads = new Set([app.thread_id, app.followup_thread, (String(app.followup_draft || '').match(/#(?:all|drafts|inbox|sent)\/([0-9a-zA-Z]{8,})/) || [])[1]].map((x) => String(x || '')).filter(Boolean));
+  let deleted = 0;
+  GmailApp.getDrafts().forEach((d) => {
+    try {
+      const tid = String(d.getMessage().getThread().getId());
+      if (threads.has(tid)) { d.deleteDraft(); deleted++; }
+    } catch (e) { console.warn('delete_draft', e); }
+  });
+  const patch = { last_update: today_() };
+  if (app.followup_draft) patch.followup_draft = '';
+  if (/טיוטת הפולואפ/.test(String(app.next_step || ''))) patch.next_step = '';
+  updateRow_(A, app.id, patch);
+  completeTask_('fu_' + app.id, 'לשלוח פולואפ – ' + app.company);
+  return { ok: true, id: app.id, deleted };
 }
 
 // ---------- the CV file sent for a job: a copy in Drive, linked to the application ----------

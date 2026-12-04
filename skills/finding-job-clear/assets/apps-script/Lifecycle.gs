@@ -59,8 +59,9 @@ function lifecycle_() {
     const byThread = {};
     mails.forEach((m) => { const t = String(m.thread_id || ''); if (t) (byThread[t] = byThread[t] || []).push(m); });
     apps.forEach((app) => {
-      if (!app.thread_id || app.status === 'נדחה' || BLOCKED.test(app.company)) return;
-      const sent = (byThread[String(app.thread_id)] || []).filter((m) => m.direction === 'יוצא' && lcDate_(m.date) > lcDate_(app.applied)).map((m) => lcDate_(m.date)).sort();
+      if ((!app.thread_id && !app.followup_thread) || app.status === 'נדחה' || BLOCKED.test(app.company)) return;
+      // the application's own thread, and the thread of a follow-up written as a new mail (followup_thread, set in Code.gs)
+      const sent = [app.thread_id, app.followup_thread].filter(Boolean).reduce((all, t) => all.concat(byThread[String(t)] || []), []).filter((m) => m.direction === 'יוצא' && lcDate_(m.date) > lcDate_(app.applied)).map((m) => lcDate_(m.date)).sort();
       const last = sent[sent.length - 1];
       if (!last || last <= lcDate_(app.followup_sent)) return;
       patch(app, { followup_sent: last, followup_after: '', next_step: 'נשלח פולואפ ב-' + lcShort_(last) + ', מחכים לתשובה' });
@@ -70,7 +71,7 @@ function lifecycle_() {
     // 4) the archive: 45 days since the last sign of life (applied, an update, your follow-up, any mail in the thread)
     const lastLife = (app) => {
       const dates = [lcDate_(app.applied), lcDate_(app.followup_sent)];
-      (byThread[String(app.thread_id || '')] || []).forEach((m) => dates.push(lcDate_(m.date)));
+      [app.thread_id, app.followup_thread].forEach((t) => (byThread[String(t || '')] || []).forEach((m) => dates.push(lcDate_(m.date))));
       events.forEach((e) => { if (!/^life-/.test(String(e.id)) && ((app.thread_id && String(e.thread_id) === String(app.thread_id)) || (slug_(e.company) === slug_(app.company) && slug_(e.role) === slug_(app.role)))) dates.push(lcDate_(e.date)); });
       return dates.filter(Boolean).sort().pop() || '';
     };
@@ -81,12 +82,12 @@ function lifecycle_() {
       const life = lastLife(app), since = props.getProperty('archived_' + app.id);
       if (archived && since && life > since) {   // the company wrote again: back from the archive
         patch(app, { relevant: '', next_step: 'חזר מהארכיון: יש עדכון חדש' }); props.deleteProperty('archived_' + app.id);
-        note(app, 'התקדמות', 'חזר מהארכיון: הגיע עדכון חדש'); out.back++; return;
+        note(app, 'ארכיון', 'חזר מהארכיון: הגיע עדכון חדש'); out.back++; return;
       }
       if (archived || ['הוגש', 'בתהליך', 'ראיון'].indexOf(app.status) < 0 || !life || life >= limit) return;
       patch(app, { relevant: false, followup_after: '', next_step: 'בארכיון: חודש וחצי בלי תשובה (מאז ' + lcShort_(life) + ')' });
       props.setProperty('archived_' + app.id, today);
-      note(app, 'התקדמות', 'הועבר לארכיון: חודש וחצי בלי תשובה מאז ' + lcShort_(life)); out.archived++;
+      note(app, 'ארכיון', 'הועבר לארכיון: חודש וחצי בלי תשובה מאז ' + lcShort_(life)); out.archived++;
     });
     // 5) the mail state in the events tab follows Gmail (a few threads per run, the newest first)
     try { out.read = refreshMailState_(events, E); } catch (e) { console.warn('lifecycle: mail state', e); }
@@ -129,4 +130,82 @@ function tasksDone_(findApp, onDone) {
     onDone(app, m[1], lcDay_(t.completed ? new Date(t.completed) : new Date())); n++;
   });
   return n;
+}
+
+/* ===== Gmail labels by status: exactly one of חיפוש עבודה/<status> on every application thread ===== */
+const STATUS_LABELS = ['הוגש', 'בתהליך', 'ראיון', 'הצעה', 'נדחה', 'ארכיון'];
+const LABEL_MAX = 50;   // threads looked at per run; a cursor moves on, so every thread gets its turn
+const isArchived_ = (a) => a.relevant === false || String(a.relevant).toLowerCase() === 'false';
+/** The status label an application deserves: the archive first, then its status; '' = none. */
+const appLabel_ = (a) => (isArchived_(a) ? 'ארכיון' : STATUS_LABELS.slice(0, 5).indexOf(a.status) >= 0 ? a.status : '');
+
+function labelByStatus_(max) {
+  max = Math.min(Number(max) || LABEL_MAX, LABEL_MAX);
+  const props = PropertiesService.getScriptProperties();
+  const want = {};
+  readTab_(API_TABS.applications.name).forEach((a) => {
+    const lab = appLabel_(a);
+    if (!lab || BLOCKED.test(a.company + ' ' + a.role)) return;
+    [a.thread_id, a.followup_thread].filter(Boolean).forEach((t) => { want[String(t)] = lab; });
+  });
+  const ids = Object.keys(want).sort();
+  if (!ids.length) return { checked: 0, changed: 0 };
+  const start = (Number(props.getProperty('label_cursor')) || 0) % ids.length;
+  const batch = ids.slice(start, start + max);
+  if (batch.length < max) batch.push(...ids.slice(0, Math.min(max - batch.length, start)));
+  props.setProperty('label_cursor', String((start + batch.length) % ids.length));
+  const full = (n) => LABEL + '/' + n;
+  const objs = {};
+  const label = (n) => objs[n] || (objs[n] = GmailApp.getUserLabelByName(full(n)) || GmailApp.createLabel(full(n)));
+  let changed = 0;
+  batch.forEach((id) => {
+    try {
+      const th = GmailApp.getThreadById(id);
+      if (!th) return;
+      const have = th.getLabels().map((l) => l.getName());
+      let touched = false;
+      STATUS_LABELS.filter((n) => n !== want[id] && have.indexOf(full(n)) >= 0).forEach((n) => { th.removeLabel(label(n)); touched = true; });
+      if (have.indexOf(full(want[id])) < 0) { th.addLabel(label(want[id])); touched = true; }
+      if (touched) changed++;
+    } catch (e) { console.warn('label skipped', id, e); }
+  });
+  console.log('status labels', JSON.stringify({ checked: batch.length, changed }));
+  return { checked: batch.length, changed };
+}
+
+/* ===== follow-ups in Calendar: one all-day event "פולואפ – Company (Role)" on the follow-up day ===== */
+const FU_CAL_MAX = 25;   // calendar calls per run
+/** The same eligibility as followupDrafts_ (Prep.gs) except the date: still waiting, a real direct address, 10+ days after applying. Returns the event day, or ''. */
+function followupCalDay_(a) {
+  if (['הוגש', 'בתהליך'].indexOf(a.status) < 0 || isArchived_(a) || a.followup_sent || !a.followup_after || !a.thread_id) return '';
+  if (!JS_EMAIL.test(String(a.direct_contact || '').trim()) || BLOCKED.test(a.company + ' ' + a.role)) return '';
+  const after = lcDate_(a.followup_after), applied = lcDate_(a.applied);
+  const min = applied ? plusDays_(applied, 10) : '';
+  return min && min > after ? min : after;
+}
+function calendarFollowups_(max) {
+  max = max || FU_CAL_MAX;
+  const props = PropertiesService.getScriptProperties(), cal = CalendarApp.getDefaultCalendar(), today = today_();
+  const apps = readTab_(API_TABS.applications.name), ids = new Set(apps.map((a) => String(a.id)));
+  const out = { created: 0, removed: 0 };
+  const saved = (k) => { try { return JSON.parse(props.getProperty(k) || 'null'); } catch (e) { return null; } };
+  const drop = (k, s) => { try { const ev = cal.getEventById(s.ev); if (ev) ev.deleteEvent(); } catch (e) { console.warn('follow-up event delete failed', e); } props.deleteProperty(k); out.removed++; };
+  let calls = 0;
+  apps.forEach((a) => {
+    if (!a.id || calls >= max) return;
+    const key = 'fu_cal_' + a.id, s = saved(key), day = followupCalDay_(a);
+    if (s && s.date === day) return;   // already there
+    if (s) { if (s.date < today) props.deleteProperty(key); else { drop(key, s); calls++; } }   // sent / rejected / archived / date moved: the old event goes (a past one stays as history)
+    if (!day || day < today || calls >= max) return;
+    const [y, m, d] = day.split('-').map(Number);
+    const title = 'פולואפ – ' + a.company + (a.role && !/^לא צוין/.test(a.role) ? ' (' + a.role + ')' : '');
+    const ev = cal.createAllDayEvent(title, new Date(y, m - 1, d), { description: 'לשלוח פולואפ.\nהשרשור: ' + threadLink_(a.thread_id) + '\nהדשבורד: ' + DASHBOARD });
+    props.setProperty(key, JSON.stringify({ ev: ev.getId(), date: day }));
+    out.created++; calls++;
+  });
+  // an application that was deleted: its event goes too
+  const all = props.getProperties();
+  Object.keys(all).filter((k) => /^fu_cal_/.test(k) && !ids.has(k.slice(7)) && calls < max).forEach((k) => { const s = saved(k); if (s) drop(k, s); calls++; });
+  console.log('follow-up calendar', JSON.stringify(out));
+  return out;
 }

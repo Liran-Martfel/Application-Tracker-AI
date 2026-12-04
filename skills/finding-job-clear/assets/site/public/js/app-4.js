@@ -201,6 +201,8 @@
       const i = TARGET_ROLES.findIndex((x) => x.split('/').some((alt) => alt.trim().toLowerCase().split(/\s+/).every((w) => t.includes(w))));
       return i < 0 ? TARGET_ROLES.length : i;
     };
+    // junior / entry-level first (same words as LEADS_JUNIOR in Leads.gs); a title that asks for 2+ years is not junior
+    const isJunior = (r) => { const t = String(r.role || '') + ' ' + String(r.role_desc || ''); return /junior|jr\.?|entry[\s-]?level|graduates?|new[\s-]?grad|ג['׳]?ו?ניור|כניסה|מתחיל|בוגר|0\s*[-–]\s*2/i.test(t) && !/([2-9]|1\d)\s*\+\s*(years?|yrs?|שנ)|([3-9]|1\d)\s*(-\s*\d+\s*)?(years?|yrs?)/i.test(t); };
     const leadScore = (r) => { const m = String(r.why || '').match(/^\s*(\d{1,3})\s*·/); return m ? +m[1] : 0; };
     const FIT_CLASS = { 'מתאים מאוד': 'jt-st-offer', 'מתאים': 'jt-st-process', 'אולי': 'jt-st-submitted' };
     let leadFilter = 'הכל';
@@ -222,7 +224,7 @@
         leadChips.appendChild(b);
       });
       const rows = all.filter((r) => leadFilter === 'הכל' || r.fit === leadFilter)
-        .sort((a, b) => (a.status === 'פתוחה' ? 0 : 1) - (b.status === 'פתוחה' ? 0 : 1) || FIT_ORDER.indexOf(a.fit) - FIT_ORDER.indexOf(b.fit) || roleRank(a.role) - roleRank(b.role) || leadScore(b) - leadScore(a) || String(b.seen).localeCompare(String(a.seen)));
+        .sort((a, b) => (a.status === 'פתוחה' ? 0 : 1) - (b.status === 'פתוחה' ? 0 : 1) || (isJunior(a) ? 0 : 1) - (isJunior(b) ? 0 : 1) || FIT_ORDER.indexOf(a.fit) - FIT_ORDER.indexOf(b.fit) || roleRank(a.role) - roleRank(b.role) || leadScore(b) - leadScore(a) || String(b.seen).localeCompare(String(a.seen)));
       if (!rows.length) { const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 7; td.className = 'jt-empty'; td.textContent = 'אין כרגע משרות חדשות שמתאימות'; tr.appendChild(td); leadsBody.appendChild(tr); return; }
       rows.forEach((r) => {
         const tr = document.createElement('tr'); tr.dataset.key = r.id;
@@ -250,6 +252,7 @@
     const repBody = rep.querySelector('tbody');
     const repChips = document.querySelector('.jt-rep-chips');
     const repSearch = document.querySelector('.jt-rep-search');
+    const repMsg = document.querySelector('.jt-rep-msg'), pendingRep = new Set();
     const STATE_ORDER = ['לא נקרא — כדאי להיכנס', 'נקרא — מחכה לתגובה שלך', 'המטלה בוצעה', 'שלחת תגובה', 'לא רלוונטי', 'נקרא', 'נשלח ממך'];
     let repFilter = 'לא נקרא — כדאי להיכנס', repSort = 'mail_state', repDir = 1, repTouched = false;
     const norm = (x) => String(x || '').toLowerCase().replace(/\(.*?\)/g, '').replace(/[^a-z0-9\u0590-\u05ff]+/g, ' ').trim();
@@ -403,10 +406,20 @@
         ['עניתי', 'לא רלוונטי'].forEach((label) => {
           const b = document.createElement('button'); b.type = 'button'; b.className = 'jt-rep-btn'; b.textContent = label;
           b.dataset.state = label; b.setAttribute('aria-label', label + ': ' + r.company);
+          b.disabled = pendingRep.has(r.id);
           b.addEventListener('click', async () => {
+            if (pendingRep.has(r.id)) return;
+            pendingRep.add(r.id); repMsg.hidden = true;
             act.querySelectorAll('button').forEach((x) => { x.disabled = true; });
-            try { await window.SITE.action({ action: 'set_event_state', id: r.id, state: label }); await dash.refresh(); }
-            catch (e) { act.querySelectorAll('button').forEach((x) => { x.disabled = false; }); b.textContent = 'נכשל, לנסות שוב'; }
+            // optimistic: the row takes the new state at once (so it leaves the waiting list / moves to the archive)
+            const patched = dash.patch('events', r.id, { mail_state: label === 'עניתי' ? 'שלחת תגובה' : 'לא רלוונטי', action: false });
+            try { await window.SITE.action({ action: 'set_event_state', id: r.id, state: label }); await dash.refresh(); pendingRep.delete(r.id); dash.settle('events', r.id, true); }
+            catch (e) {
+              pendingRep.delete(r.id);
+              dash.settle('events', r.id, false);
+              repMsg.textContent = e && e.code === 'rate_limited' ? 'יותר מדי פעולות ברצף, נסי שוב בעוד כמה דקות' : e && e.code === 'maintenance' ? 'האתר בשיפוצים קצרים, הפעולה לא נשמרה' : 'לא הצלחתי לשמור את "' + label + '" ל-' + r.company + ', השורה חזרה. נסי שוב';
+              repMsg.hidden = false;
+            }
           });
           act.appendChild(b);
         });

@@ -57,7 +57,7 @@
       const later = (a, b) => (a.length === b.length ? a > b : a.length > b.length);
       return events.map((e) => {
         let s = e.mail_state;
-        const fixed = s === 'המטלה בוצעה' || s === 'נשלח ממך' || s === 'לא רלוונטי';
+        const fixed = s === 'המטלה בוצעה' || s === 'נשלח ממך' || s === 'לא רלוונטי' || s === 'שלחת תגובה';
         if (!fixed && e.thread_id) {
           // the site's live feed has thread ids and dates only (no message ids), so compare by time there
           const replied = sent.some((m) => m.thread_id === e.thread_id && (e.msg_id && m.msg_id ? later(m.msg_id, e.msg_id) : String(m.date).replace('T', ' ').slice(0, String(e.date).length) > String(e.date)));

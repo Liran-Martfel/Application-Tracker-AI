@@ -84,6 +84,7 @@ function renderProjects() {
     const h = el('h3', 's-title'); h.append(el('bdi', '', pick(p.tt) || p.t));
     s.append(num, top, h);
     if (p.sub) { const sub = el('p', 's-sub'); sub.append(el('bdi', '', p.sub)); s.append(sub); }
+    if (p.img) { const im = el('img', 's-img'); im.src = '/img/projects/' + p.id + '.webp'; im.width = 1200; im.height = 750; im.loading = 'lazy'; im.decoding = 'async'; im.alt = pick(p.img); im.addEventListener('error', () => im.remove()); s.append(im); }
     const st = el('div', 's-stat'); st.append(el('b', '', pick(p.stat)), el('span', '', pick(p.statT)));
     const lk = el('div', 'plinks');
     if (p.live) { const a = el('a', 'btn primary plink'); a.href = p.live; a.target = '_blank'; a.rel = 'noopener'; a.append(el('span', '', L.live)); a.insertAdjacentHTML('beforeend', icon(EXT_I, 16, 'ext')); lk.append(a); }

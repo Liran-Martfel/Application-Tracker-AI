@@ -111,11 +111,13 @@ table { border-collapse: collapse; }
   </section>
   <p class="jt-note jt-kpi-breakdown" id="kpi-breakdown">סה״כ <b data-source="kpis" data-field="total" data-row="0">—</b> הגשות: <span data-source="kpis" data-field="active" data-row="0">—</span> פתוחות · <span data-source="kpis" data-field="rejected" data-row="0">—</span> נדחו · <span data-source="kpis" data-field="archived_only" data-row="0">—</span> בארכיון (לא רלוונטי)</p>
 
+  <p class="jt-note" id="gemini-usage" hidden></p>
+
   <section class="jt-card jt-cv" id="cv" aria-labelledby="cv-h">
     <div class="jt-cv-head">
       <div>
-        <h2 class="jt-h" id="cv-h">קורות חיים: שדרוג והגשה</h2>
-        <p class="jt-note">קורה רק לפי בקשה. בוחרים משרה ולוחצים: קובץ למשרה מכין קורות חיים מותאמים (PDF או Word) ומראה לך קודם רק את השורות ששונו, הגשה כותבת מייל הגשה קצר ושומרת אותו כטיוטה ב-Gmail. Gemini עורך רק מתוך קורות החיים שלך, ושום דבר לא נשלח בלי אישור שלך</p>
+        <h2 class="jt-h" id="cv-h">שדרוג קורות חיים</h2>
+        <p class="jt-note">קורה רק לפי בקשה. בוחרים משרה ולוחצים על שדרוג קורות חיים: נכין קורות חיים מותאמים (PDF או Word) ונראה לך קודם רק את השורות ששונו. Gemini עורך רק מתוך קורות החיים שלך, ושום דבר לא נשלח</p>
       </div>
     </div>
     <div class="jt-cv-form">
@@ -129,12 +131,11 @@ table { border-collapse: collapse; }
           <option value="English">English</option>
         </select>
       </label>
-      <label class="jt-field jt-field-wide"><span>מה לשנות / הערות להגשה</span>
+      <label class="jt-field jt-field-wide"><span>מה לשנות / הערות</span>
         <textarea id="cv-ask" class="jt-input" rows="3" placeholder="למשל: להבליט פרויקט מסוים, לקצר לעמוד אחד, תקציר חדש שמתאים לתפקיד…"></textarea>
       </label>
       <div class="jt-cv-actions jt-field-wide">
-        <button type="button" id="cv-go" class="jt-primary">קובץ קורות חיים למשרה</button>
-        <button type="button" id="cv-apply" class="jt-secondary">הגשת קורות חיים</button>
+        <button type="button" id="cv-go" class="jt-primary">שדרוג קורות חיים</button>
         <span id="cv-status" class="jt-note" role="status"></span>
       </div>
       <div id="cv-review" class="jt-cv-review jt-field-wide" hidden></div>
@@ -153,6 +154,7 @@ table { border-collapse: collapse; }
       </div>
     </div>
     <div class="jt-chips jt-rep-chips" role="group" aria-label="סינון לפי מצב"></div>
+    <p class="jt-note jt-rep-msg" role="alert" hidden></p>
     <div class="jt-tablewrap jt-tall">
       <table class="jt-table jt-replies" data-source="events" data-row-key="id">
         <thead><tr>
@@ -340,6 +342,7 @@ table { border-collapse: collapse; }
   .jt-kpi-num { font-family: var(--font-anthropic-serif), Georgia, serif; font-weight: 400; font-size: var(--cds-font-size-title); font-variant-numeric: tabular-nums; line-height: 1.1; min-height: 1.2em; }
   .jt-kpi-good .jt-kpi-num { color: var(--color-ok); }
   .jt-kpi-bad .jt-kpi-num { color: var(--color-bad); }
+  #gemini-usage.jt-warn { color: var(--color-warn); font-weight: 600; }
   .jt-kpi-warn .jt-kpi-num { color: var(--color-warn); }
   .jt-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-radius: var(--cds-radius); background: color-mix(in srgb, var(--color-bad) 12%, transparent); border: 1px solid color-mix(in srgb, var(--color-bad) 35%, transparent); }
   .jt-audit-group { display: grid; gap: 6px; }
@@ -822,5 +825,6 @@ table { border-collapse: collapse; }
 
 <script src="/js/app-9.js"></script>
 <script src="/js/app-live.js"></script>
+<script src="/js/app-usage.js"></script>
 </body>
 </html>

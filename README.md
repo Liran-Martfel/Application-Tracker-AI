@@ -6,6 +6,16 @@
 
 מערכת לניהול חיפוש עבודה. Claude מתקין אותה ומעדכן אותה, אבל **היא רצה בלי Claude**: על Google Apps Script, Cloudflare, Gemini (חינמי) ו-Workers AI. גם כשנגמר השימוש ב-Claude, שום דבר לא נעצר.
 
+## מה חדש (גרסה 2026.12.04.1)
+
+- **מעקב מיילים מדויק יותר:** מיילים של "לא נמסר" ומענה אוטומטי לא נרשמים כתגובה. דחייה שמגיעה במייל שנושאו "הגשת מועמדות" נרשמת כדחייה. "Thank you for applying" נרשם כאישור הגשה. חברה שכבר כתבה לכם נשארת במעקב גם כשהמייל הבא לא מזכיר משרה. תפקידים ושמות חברות נשמרים נקיים.
+- **נושאים חדשים שנקלטים:** assessment, next step, מבחן, שאלון, מטלה.
+- **שתי משרות באותה חברה** נשארות שתי הגשות נפרדות. העברה לארכיון כבר לא נספרת כהתקדמות.
+- **ניקה:** קוראת את Gmail (קריאה בלבד), מנסחת טיוטת תשובה בתוך השרשור ומייל תודה אחרי ראיון, ומכינה חבילת הכנה לראיון. כל בוקר ב-08:30 היא שולחת 3 דברים להיום, ויש לה גם כלי יומן, תזכורת ערב, תרגול ראיון באנגלית, קישורים ישירים למשרות, מד שימוש ב-Gemini ותובנה שבועית. כשהיא לא מצליחה לנסח תשובה, היא מנסה שוב ועוברת למודל גיבוי, בלי להיתקע בלולאה.
+- **הצ'אט באתר** מסרב בנימוס לנסיונות לחשוף את ההנחיות שלו ולשאלות שלא קשורות.
+- **מקורות משרות:** AllJobs, דרושים ו-JobMaster, בלי כפילויות בין המקורות, וג'וניור קודם.
+- **בדיקות:** `apps-script/test/fixes.test.js` רץ לפני כל `gs-sync push`.
+
 ## מה מקבלים
 - **דשבורד** שמסונכרן ל-Gmail: הגשות, תשובות, ארכיון, פולואפים ומשרות מומלצות.
 - **Job Feed:** סקריפט Google Apps Script שמעדכן הכול כל שעה, גם כשהמחשב כבוי וגם כשנגמר השימוש ב-Claude. הוא מוסיף התראות ביומן לפני ראיונות, משימות ב-Google Tasks וגיבוי שבועי.
@@ -59,6 +69,16 @@ Claude שואל מה אתם רוצים ומוביל אתכם לפי [מפת הה
 **⬇️ [Download the skill (finding-job-clear.zip)](https://github.com/Liran-Martfel/Application-Tracker-AI/raw/main/dist/finding-job-clear.zip)** · **[Setup roadmap](skills/finding-job-clear/references/setup-roadmap.md)**
 
 A job-search system that Claude installs and updates, but that **runs without Claude**: on Google Apps Script, Cloudflare, Gemini (free) and Workers AI. When your Claude usage runs out, nothing stops.
+
+## What's new (version 2026.12.04.1)
+
+- **Sharper mail tracking:** bounces and auto-replies are ignored; a rejection inside a "your application" mail is a rejection; "thank you for applying" is a confirmation; companies that already wrote to you stay followed; roles and company names are cleaned.
+- **New subject words:** assessment, next step, and their Hebrew forms.
+- **Two jobs at one company** stay two applications; archiving is no longer counted as progress.
+- **Nika:** reads Gmail (read-only), drafts replies inside the thread and thank-you notes, builds an interview prep pack, sends 3 things for today at 08:30, plus a calendar tool, an evening reminder, English interview practice, direct job links, a Gemini usage meter and a weekly insight. An empty answer is retried and then sent to a backup model, never a dead-end loop.
+- **Site chat** politely refuses attempts to reveal its instructions and off-topic questions.
+- **Job sources:** AllJobs, Drushim and JobMaster, deduplicated across sources, junior roles first.
+- **Tests:** `apps-script/test/fixes.test.js` runs before every `gs-sync push`.
 
 ## What you get
 - A **dashboard** synced with Gmail: applications, replies, archive, follow-ups and recommended jobs.

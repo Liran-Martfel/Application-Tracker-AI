@@ -5,7 +5,7 @@
  */
 // the code version: the same string as website/src/version.js (scripts/check-version.mjs checks). The site compares it
 // with its own and Nika says when one side is behind (a file not pasted, or the site not deployed).
-const CODE_VERSION = '2026.11.15.6';
+const CODE_VERSION = '2026.12.04.1';
 const AI_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash'];   // first the light one; the second only if the first is unavailable
 const AI_DAILY_MAX = 40;                                            // stays far below the free daily quota
 
@@ -35,6 +35,24 @@ function ownerProfile_() {
   return String(base || p.values['תקציר']).slice(0, 4000) + '\n' + profileTargetsLines_();
 }
 
+// ---------- Hebrew only: Gemini sometimes mixes Arabic / Cyrillic letters into Hebrew words ----------
+const CYR_LATIN = { 'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'к': 'k', 'м': 'm', 'т': 't', 'н': 'h', 'в': 'b', 'і': 'i', 'ј': 'j',
+  'А': 'A', 'Е': 'E', 'О': 'O', 'Р': 'P', 'С': 'C', 'У': 'Y', 'Х': 'X', 'К': 'K', 'М': 'M', 'Т': 'T', 'Н': 'H', 'В': 'B', 'І': 'I', 'Ј': 'J' };
+const MIXED_SCRIPT_RE = /[Ѐ-ӿ؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]/g;
+/** Cyrillic look-alikes become Latin letters, every other Arabic / Cyrillic letter is dropped. Other text is untouched. */
+function sanitizeHe_(s) {
+  if (typeof s !== 'string') return s;
+  return s.replace(MIXED_SCRIPT_RE, (c) => CYR_LATIN[c] || '');
+}
+/** sanitizeHe_ on every string inside a parsed JSON answer (objects and arrays alike). */
+function sanitizeDeep_(v) {
+  if (typeof v === 'string') return sanitizeHe_(v);
+  if (Array.isArray(v)) return v.map(sanitizeDeep_);
+  if (v && typeof v === 'object') { const o = {}; Object.keys(v).forEach((k) => { o[k] = sanitizeDeep_(v[k]); }); return o; }
+  return v;
+}
+const AI_HEBREW_ONLY = 'Language rule: answer in Hebrew only (English only for names and technical terms). No Arabic or Russian letters.\n';
+
 /** Ask Gemini. Returns the text (or the parsed object with {json:true}), or null when there is no key, no budget or an error. */
 function askGemini_(prompt, opts) {
   opts = opts || {};
@@ -45,7 +63,7 @@ function askGemini_(prompt, opts) {
   const used = props.getProperty('ai_used_' + day);
   if (Number(used || 0) >= AI_DAILY_MAX) { console.warn('Gemini: daily budget used'); return null; }
   const body = {
-    contents: [{ role: 'user', parts: [{ text: String(prompt).slice(0, 30000) }] }],
+    contents: [{ role: 'user', parts: [{ text: (AI_HEBREW_ONLY + String(prompt)).slice(0, 30000) }] }],
     generationConfig: Object.assign({ temperature: 0.3, maxOutputTokens: opts.maxTokens || 1200 }, opts.json ? { responseMimeType: 'application/json' } : {}),
   };
   for (const model of AI_MODELS) {
@@ -63,8 +81,8 @@ function askGemini_(prompt, opts) {
     const j = JSON.parse(r.getContentText());
     const text = (((j.candidates || [])[0] || {}).content || { parts: [] }).parts.map((p) => p.text || '').join('').trim();
     if (!text) return null;
-    if (!opts.json) return text;
-    try { return JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, '')); } catch (e) { console.warn('Gemini: not JSON'); return null; }
+    if (!opts.json) return sanitizeHe_(text);
+    try { return sanitizeDeep_(JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''))); } catch (e) { console.warn('Gemini: not JSON'); return null; }
   }
   return null;
 }

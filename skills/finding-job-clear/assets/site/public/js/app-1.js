@@ -66,6 +66,13 @@ window.dash = (() => {
   // one list for every number on the page: the company that is not part of the job search is left out everywhere, the same way
   const NOT_MINE = /{{BLOCKED_COMPANIES_REGEX}}/i;   // companies never shown (same as BLOCKED in Code.gs)
   const fix = (rows) => (Array.isArray(rows) ? rows : []).filter((r) => !NOT_MINE.test(JSON.stringify(r || {}))).map((r) => Object.fromEntries(Object.entries(r || {}).map(([k, v]) => [k, bool(v)])));
+  const overrides = new Map();
+  function patchRow(setId, id, fields) {
+    const s = state[setId]; if (!s || !Array.isArray(s.data)) return null;
+    const i = s.data.findIndex((r) => r.id === id); if (i < 0) return null;
+    const prev = {}; Object.keys(fields).forEach((k) => { prev[k] = s.data[i][k]; });
+    s.data[i] = { ...s.data[i], ...fields }; return prev;
+  }
   const SETS = ['applications', 'events', 'prep', 'job_leads', 'mails', 'jobs', 'gmail_unread', 'gmail_sent'];
   function apply(d) {
     raw = d;
@@ -74,6 +81,7 @@ window.dash = (() => {
     const liveStatus = live.error ? 'error' : 'ok';
     state.gmail_unread = { status: liveStatus, refreshing: false, data: (live.unread || []).map((t) => ({ msg_id: '', thread_id: t, date: '', unread: true, sent: false, to: [] })) };
     state.gmail_sent = { status: liveStatus, refreshing: false, data: (live.sent || []).map((m) => ({ msg_id: '', thread_id: m.thread_id, date: m.date || '', unread: false, sent: true, to: m.to || [] })) };
+    overrides.forEach((o) => patchRow(o.setId, o.id, o.fields));
     notify();
   }
   function load(fresh) {
@@ -93,7 +101,21 @@ window.dash = (() => {
     data: (id) => state[id] || { status: 'loading', data: [] },
     raw: () => raw,
     onData: (f) => { listeners.push(f); queueMicrotask(f); },
-    refresh: () => load(true),
+    // a refresh asked while another load is in flight waits for it, then reads again (never hands back the older answer)
+    refresh: () => (inflight ? inflight.then(() => load(true)) : load(true)),
+    // optimistic local edit of one row: kept on top of every server read until settle() (so a load that was already
+    // in flight cannot bring the old state back); settle(.., false) restores the previous values
+    patch: (setId, id, fields) => {
+      const o = { setId, id, fields, prev: patchRow(setId, id, fields) };
+      if (!o.prev) return false;
+      overrides.set(setId + '|' + id, o); notify(); return true;
+    },
+    settle: (setId, id, ok) => {
+      const o = overrides.get(setId + '|' + id); if (!o) return;
+      overrides.delete(setId + '|' + id);
+      if (!ok) patchRow(setId, id, o.prev);
+      notify();
+    },
     colors: ['var(--jt-c0)', 'var(--jt-c1)', 'var(--jt-c2)', 'var(--jt-c3)', 'var(--jt-c4)']
   };
 })();

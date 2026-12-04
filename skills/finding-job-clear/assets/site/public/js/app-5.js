@@ -127,5 +127,4 @@
       } catch (e) { if (seq === applySeq) sStat.textContent = 'Gemini לא הצליח לכתוב כרגע. אפשר לנסות שוב או לכתוב ידנית.'; }
       finally { if (seq === applySeq) { sMake.disabled = false; sOpen.disabled = false; sText.focus({ preventScroll: true }); if (opts.auto && sText.value.trim()) { autoOpen = true; sMake.click(); } else if (autoWin) { try { autoWin.close(); } catch (e) {} autoWin = null; } } }
     };
-    document.getElementById('cv-apply').addEventListener('click', () => window.JT.apply(sel.value));
   })();

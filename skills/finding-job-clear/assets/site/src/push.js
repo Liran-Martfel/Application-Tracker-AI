@@ -12,7 +12,7 @@
 //    a new strong lead, a new application the hourly script recorded from Gmail (a confirmation, or a mail you sent). Only rows the hourly script made from a mail ("mail-…"), never the owner's own updates.
 //  - Apps Script: site activity (CV downloads, contact clicks), the watchdog, the morning / evening / weekly messages.
 //    Its calendar popups for the same mails stay (they are not Telegram). See apps-script/Push.gs.
-import { nikaBot, say, keepData, BLOCKED } from './nika.js';
+import { nikaBot, say, keepData, BLOCKED, lnk, safeUrl, prepButton } from './nika.js';
 import { CODE_VERSION, UPSTREAM_VERSION_URL, newer, mismatchText, upstreamText } from './version.js';
 
 const STRONG = 75;        // = LEADS_STRONG in Leads.gs: "מתאים מאוד" with this score or more
@@ -47,21 +47,25 @@ export function alertsFrom(data, now = Date.now()) {
   const ok = (x) => !BLOCKED.test(JSON.stringify(x));
   const out = new Map();
   const add = (item) => { if (!out.has(item.key)) out.set(item.key, item); };
+  // the job's own link: the application's (the posting or the company page), else the mail's
+  const apps = (data.applications || []).filter(ok);
+  // same company (exact, not a part of a name: a wrong link is worse than none), the same role when there is one
+  const linkOf = (company, role, fallback) => { const same = apps.filter((a) => slug(a.company) === slug(company)); const a = same.find((x) => role && slug(x.role) === slug(role)) || same[0]; return safeUrl(a && a.link) || safeUrl(fallback); };
   // answers from companies: rows the hourly script made from an incoming mail
   (data.events || []).filter(ok).filter((e) => /^mail-/.test(String(e.id)) && String(e.date).slice(0, 10) >= since).forEach((e) => {
     const role = roleOf(e.role), same = slug(e.company) + '|' + (role ? slug(role) : String(e.thread_id || e.id));
-    if (e.kind === 'דחייה') add({ key: 'rej:' + same, group: 'rejected', company: e.company, role });
-    else if (e.kind === 'הגשה') add({ key: 'app:' + same, group: 'applied', company: e.company, role });
-    else if (TEMPLATES[e.kind] && /^true$/i.test(String(e.action))) add({ key: 'pos:' + e.kind + ':' + same, group: 'positive', kind: e.kind, company: e.company, role });
+    if (e.kind === 'דחייה') add({ key: 'rej:' + same, group: 'rejected', company: e.company, role, link: linkOf(e.company, role, e.link) });
+    else if (e.kind === 'הגשה') add({ key: 'app:' + same, group: 'applied', company: e.company, role, link: linkOf(e.company, role, e.link) });
+    else if (TEMPLATES[e.kind] && /^true$/i.test(String(e.action))) add({ key: 'pos:' + e.kind + ':' + same, group: 'positive', kind: e.kind, company: e.company, role, link: linkOf(e.company, role, e.link) });
   });
   // interview dates found in the mails (Apps Script sends them with the data)
   (data.interviews || []).filter(ok).filter((i) => Number(i.at) > now).forEach((i) => {
-    add({ key: 'date:' + i.key + ':' + i.at, group: 'date', company: i.company, role: roleOf(i.role), at: Number(i.at), timed: i.timed !== false });
+    add({ key: 'date:' + i.key + ':' + i.at, group: 'date', company: i.company, role: roleOf(i.role), at: Number(i.at), timed: i.timed !== false, link: linkOf(i.company, roleOf(i.role), '') });
   });
   // new strong leads: the score is kept at the start of `why` ("85 · …")
   (data.job_leads || []).filter(ok).filter((l) => l.fit === 'מתאים מאוד' && !/הוגש|לא רלוונטי/.test(String(l.status || '')) && String(l.seen).slice(0, 10) >= since).forEach((l) => {
     const m = String(l.why || '').match(/^(\d{1,3})\s*·/), score = m ? Number(m[1]) : 0;
-    if (score >= STRONG) add({ key: 'lead:' + l.id, group: 'lead', company: l.company, role: l.role, score });
+    if (score >= STRONG) add({ key: 'lead:' + l.id, group: 'lead', company: l.company, role: l.role, score, link: safeUrl(l.link) });
   });
   return [...out.values()];
 }
@@ -75,23 +79,26 @@ export function messageFor(items, origin = '') {
   pos.forEach((i) => {
     const t = TEMPLATES[i.kind];
     gap();
-    lines.push(`${t.icon} *${t.title}:* ${who(i.company, i.role)}`);
+    lines.push(`${t.icon} *${t.title}:* ${lnk(i.link, who(i.company, i.role))}`);
     // the interview's date under the invite itself, when it came in the same mail
     const d = i.kind === 'ראיון' && dates.find((x) => slug(x.company) === slug(i.company));
     if (d) { lines.push(`${TEMPLATES.dateUnder} ${whenText(d.at, d.timed)}`); dates = dates.filter((x) => x !== d); }
   });
-  dates.forEach((d) => { gap(); lines.push(`${TEMPLATES.date} ${who(d.company, d.role)} · ${whenText(d.at, d.timed)}`); });
-  items.filter((i) => i.group === 'rejected').forEach((i) => { gap(); lines.push(`${TEMPLATES.rejected} ${who(i.company, i.role)}`); });
-  items.filter((i) => i.group === 'applied').forEach((i) => { gap(); lines.push(`${TEMPLATES.applied} ${who(i.company, i.role)}`); });
+  dates.forEach((d) => { gap(); lines.push(`${TEMPLATES.date} ${lnk(d.link, who(d.company, d.role))} · ${whenText(d.at, d.timed)}`); });
+  items.filter((i) => i.group === 'rejected').forEach((i) => { gap(); lines.push(`${TEMPLATES.rejected} ${lnk(i.link, who(i.company, i.role))}`); });
+  items.filter((i) => i.group === 'applied').forEach((i) => { gap(); lines.push(`${TEMPLATES.applied} ${lnk(i.link, who(i.company, i.role))}`); });
   const leads = items.filter((i) => i.group === 'lead').sort((a, b) => b.score - a.score);
   if (leads.length) {
     if (lines.length > 2) lines.push('');
     lines.push(TEMPLATES.leads);
-    leads.slice(0, MAX_LEADS).forEach((l) => lines.push(`• ${l.company} · ${l.role} · ${l.score}`));
+    leads.slice(0, MAX_LEADS).forEach((l) => lines.push(`• ${lnk(l.link, `${l.company} · ${l.role} · ${l.score}`)}`));
     if (leads.length > MAX_LEADS) lines.push(TEMPLATES.moreLeads(leads.length - MAX_LEADS));
   }
   if (pos.length) lines.push('', TEMPLATES.answerSoon);
-  if (origin) lines.push('', TEMPLATES.dashboard(origin));
+  // each item carries its own direct link; the dashboard address comes once at the end, only when a list was cut
+  // (or an item has no link of its own, so there is something to open)
+  const shown = [...pos, ...items.filter((i) => ['date', 'rejected', 'applied'].includes(i.group)), ...leads.slice(0, MAX_LEADS)];
+  if (origin && (leads.length > MAX_LEADS || shown.some((i) => !i.link))) lines.push('', TEMPLATES.dashboard(origin));
   return lines.join('\n');
 }
 
@@ -104,7 +111,15 @@ export async function pushAlerts(env, data) {
   const send = items.filter((i) => fresh.has(i.key));
   console.log('push alerts', JSON.stringify({ items: items.length, fresh: send.map((i) => i.key) }));   // no names beyond the keys
   if (!send.length) return 0;
-  const r = await say(env, messageFor(send, await b.origin()));
+  // an interview invite or date → a button with the prep pack (read-only, runs on a press)
+  const rows = [], seenCo = new Set();
+  for (const i of send.filter((x) => x.group === 'date' || (x.group === 'positive' && x.kind === 'ראיון'))) {
+    if (rows.length >= 3 || seenCo.has(slug(i.company))) continue;
+    seenCo.add(slug(i.company));
+    const btn = await prepButton(env, { company: i.company, role: i.role });
+    if (btn) rows.push([{ ...btn, text: btn.text + ' — ' + String(i.company).trim().slice(0, 24) }]);
+  }
+  const r = await say(env, messageFor(send, await b.origin()), rows.length ? { reply_markup: { inline_keyboard: rows } } : {});
   if (!r || !r.ok) { console.error('push alerts: telegram', r && r.description); await b.unclaimAlerts(send.map((i) => i.key)); return 0; }   // try again with the next fresh read
   return send.length;
 }
